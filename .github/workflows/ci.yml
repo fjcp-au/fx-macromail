@@ -18,6 +18,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # the log fixture's owner; TestFixtureDrift looks for it above the tests, so it sits inside the checkout
+      - uses: actions/checkout@v4
+        with:
+          repository: fjcp-au/fx-microprotocol
+          ref: v8.59.2
+          path: fx-microprotocol
+          sparse-checkout: crates/microprotocol-log/tests/fixture
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - name: Install Python
         run: uv python install 3.14.3
