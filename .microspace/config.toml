@@ -1,0 +1,20 @@
+format  = "fx-microspace-config"
+version = 2
+
+[toolbox]
+rules = [
+    # Allow read-write access to this repo's own subdirs and files
+    # (the common ones: docs/, README.md, .gitignore, tmp/, the MICA dir's, come from the shipped rules)
+
+    { action = "allow", op = "files-*",  path = "$/examples/"      },
+    { action = "allow", op = "files-*",  path = "$/pyproject.toml" },
+    { action = "allow", op = "files-*",  path = "$/src/"           },
+    { action = "allow", op = "files-*",  path = "$/tests/"         },
+    { action = "allow", op = "files-*",  path = "$/uv.lock"        },
+]
+
+
+[mail]
+# This microspace's mail, in .microspace/mail/: set up by `fx-macromail init` or `migrate`, and read by the mover at each start and restart.
+# The address other microspaces send to: lowercase letters and digits only.
+address = "mama"

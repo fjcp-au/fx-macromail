@@ -1,0 +1,9 @@
+{
+  "format": "fx-agent",
+  "version": 1,
+  "stamp": "2026-12-28-170433+1100",
+  "name": "bli-053522-engineer",
+  "role": "coding",
+  "starter": "mama/queue-tool",
+  "started": "2026-12-28T17:04:33+11:00"
+}

@@ -1,0 +1,9 @@
+# fx-macromail's defaults, used where no macrospace config sets them: in $(user-config)/macrospace.toml, $(macrospace-config)/config.toml or their .local twins.
+
+# Directories whose names match any of these patterns (fnmatch, case-sensitive) are not walked when finding microspaces.
+exclude = [
+    ".*",
+    "__*",
+    "node_modules",
+    "target",
+]

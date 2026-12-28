@@ -1,0 +1,41 @@
+name: ci
+
+# Started by hand only: Actions tab, "Run workflow".
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-26
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      # full history: hatch-vcs reads the version from the tags
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Python
+        run: uv python install 3.14.3
+      - name: Make tmp
+        run: mkdir -p tmp
+      - name: Sync
+        run: uv sync --locked
+      - name: Ruff
+        run: uv run ruff check src tests
+      - name: Mypy
+        run: uv run mypy
+      # one job covers every test, each result shown as it ends; -rs lists the skips
+      - name: Tests
+        run: uv run pytest -v -rs 2>&1 | tee tmp/pytest.log
+        shell: bash
+      - name: Fail on any skipped test
+        run: |
+          if grep -E '^SKIPPED|[0-9]+ skipped' tmp/pytest.log; then
+            echo "a test was skipped"
+            exit 1
+          fi

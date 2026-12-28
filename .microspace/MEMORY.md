@@ -1,0 +1,11 @@
+# Memory
+
+
+- 2026-12-08: 102401 (KEEP-SINCE in the 30-day log sweep) is merged into main at 69121ce; no release or install yet (arch holds them). The fixture copy in `tests/fixtures/log/` must stay byte-identical to fx-microprotocol's `crates/microprotocol-log/tests/fixture/` (a drift test checks it)
+- 2026-12-08: D7 (stop the automatic coordinator copy in `copy_list` in `mail.py`) waits until arch says the human has answered
+- 2026-12-08: git tools refuse the harness's modified `.gitignore`: `git-stash-push`, switch, then `git-stash-pop` with `index` 0; `git-branch-delete` takes `branches` (list) and `remote`
+- 2026-12-08: `build-queue` priorities: immediate, top, high, medium, low, none; ruff and mypy in the sandbox need `--no-cache` and `--cache-dir=$MICA_AGENT_TMP/mypy`
+
+- 2026-12-11: before pytest in the sandbox export `TMPDIR=$MICA_AGENT_TMP` and `COVERAGE_FILE=$MICA_AGENT_TMP/.coverage`; `poe release-assets` exits 141 (broken pipe), so run its remaining steps by hand (`uv build --wheel` with `SETUPTOOLS_SCM_PRETEND_VERSION`, check `--version`, remove `tmp/release-src` and `tmp/release-check`)
+- 2026-12-11: v3.18.1 (065744, `engineer.agent` names a live conversation) is published, not installed; low mail is noted on stderr as `note: [low] ...` and there is deliberately no `check --marks` (leadarch)
+- 2026-12-11: to switch branches or merge with the harness's `.gitignore` edit: `git-stash-push`, switch or `git-merge-ff`, push, `git-stash-pop` index 0; `git-commit` with `paths` commits only your files

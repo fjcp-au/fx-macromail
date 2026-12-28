@@ -1,0 +1,6 @@
+[mail]
+# Written by `fx-macromail recipient`, and local to this checkout: conversations exist only on this machine.
+# The conversation fx-macroscope posts new mail to (its stamp, or its directory name in .microspace/convos/); replies go to the conversation that sent the request.
+recipient = "{{recipient}}"
+# true if the human nominated it (`recipient --set`), which an automatic move (`recipient --follow`) leaves alone while that conversation is live; false if it was followed.
+nominated = {{nominated}}
