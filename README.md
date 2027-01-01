@@ -63,6 +63,17 @@ Mail between agents on one computer, through a shared post office.
 - **The full behaviour** of each, with every option, is in the [functional design](docs/functional-design.md)
 
 
+## Install
+
+```sh
+brew install fjcp-au/tap/fx-macromail
+```
+
+- **The repo is private,** so Homebrew needs `HOMEBREW_GITHUB_API_TOKEN` set; the tap's README says how
+- **The formula** is in the private tap `fjcp-au/homebrew-tap`, and runs on Homebrew's `python@3.14`
+- **Then** run `macromail init` once, to make the post office and your `config.toml`
+
+
 ## The AI skill
 
 - **Install the microskill,** [docs/fx-macromail-microskill/SKILL.md](docs/fx-macromail-microskill/SKILL.md), into an agent's skills
@@ -74,7 +85,7 @@ Mail between agents on one computer, through a shared post office.
 ```sh
 uv run poe check     # ruff + strict mypy
 uv run poe test      # pytest, 100% line and branch coverage
-uv run poe install   # install a development build of the CLI with uv tool (releases are installed with install-release)
+uv run poe install   # install the working tree with uv tool, to try it (uninstall it after, or it may shadow the Homebrew one)
 ```
 
 - **CI:** `.github/workflows/ci.yml` runs ruff, mypy and pytest on a macOS runner, started by hand from the Actions tab (beside `uv run poe test`)
@@ -82,14 +93,12 @@ uv run poe install   # install a development build of the CLI with uv tool (rele
 
 ## Releasing
 
-- **Ship it:** test, commit, tag (`vX.Y.Z`), push (tags included), publish (`publish-release`), install (`install-release`), in that order
+- **Ship it:** test, commit, tag (`vX.Y.Z`), push (tags included), publish, update the tap, install, in that order
 - **Publish:** `uv run poe release-assets X.Y.Z` builds the release asset from the tag's tree, not the working tree: `tmp/release/X.Y.Z/fx_macromail-X.Y.Z-py3-none-any.whl`, alone in its directory
   - it then installs the wheel into a clean, throwaway `uv tool` environment and checks it reports `X.Y.Z`
   - then the `publish-release` tool (version `X.Y.Z`, assets `tmp/release/X.Y.Z`) adds `SHA256SUMS` and attaches both to the GitHub release for the pushed tag
-- **Install:** the `install-release` tool (version `X.Y.Z`), right after publishing
-  - it waits for `vX.Y.Z` to be the latest release, then installs the published wheel with `fx-agents-install`, so what's installed is exactly what's published
-  - `uv run poe install` is for development builds only, never for a release
-- **Without the source:** another Mac installs the published wheel with `uv tool install --force fx_macromail-X.Y.Z-py3-none-any.whl` (fx-microskills' `fx-agents-install` does this)
+- **Update the tap:** `Formula/fx-macromail.rb` in `fjcp-au/homebrew-tap` gets the new version and the wheel's SHA-256, committed and pushed (`publish-release` does this when it finds the tap)
+- **Install:** `brew update`, then `brew upgrade fjcp-au/tap/fx-macromail`, so what's installed is exactly what's published
 
 
 ## Docs
