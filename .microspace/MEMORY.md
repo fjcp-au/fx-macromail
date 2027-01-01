@@ -1,6 +1,8 @@
 # Memory
 
 
+- 2027-01-01: we do not use PBL tools (`fx-pbl-tools-micro-skill`); we use Macrolog (`fx-macrolog-microskill`, `fx-macrolog-product-backlog-skill`), its newer generation (Felix)
+
 - 2026-12-08: 102401 (KEEP-SINCE in the 30-day log sweep) is merged into main at 69121ce; no release or install yet (arch holds them). The fixture copy in `tests/fixtures/log/` must stay byte-identical to fx-microprotocol's `crates/microprotocol-log/tests/fixture/` (a drift test checks it)
 - 2026-12-08: D7 (stop the automatic coordinator copy in `copy_list` in `mail.py`) waits until arch says the human has answered
 - 2026-12-08: git tools refuse the harness's modified `.gitignore`: `git-stash-push`, switch, then `git-stash-pop` with `index` 0; `git-branch-delete` takes `branches` (list) and `remote`

@@ -4,29 +4,35 @@
 <meta charset="utf-8">
 <title>mama → microboard</title>
 <style>
-body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 1.5em; color: #222; }
-h1 { font-size: 1.3em; }
-table { border-collapse: collapse; width: 100%; table-layout: fixed; }
-th, td { border: 1px solid #ccc; padding: 0.4em; vertical-align: top; text-align: left; }
-th { background: #f0f0f0; }
-th.group { width: 6em; }
-th.lane { width: 14em; font-weight: normal; }
-th.closed { background: #e4e4e4; color: #555; }
-.card { border-radius: 4px; padding: 0.3em 0.4em; margin-bottom: 0.3em; font-size: 0.9em; }
-.id { font-family: ui-monospace, Menlo, monospace; font-size: 0.85em; color: #444; }
-.legend span, .step { display: inline-block; padding: 0.2em 0.5em; margin-right: 0.3em; border-radius: 4px; font-size: 0.85em; }
-.step { padding: 0 0.4em; margin: 0 0 0 0.3em; font-size: 0.75em; border: 1px solid #bbb; }
-.owner { display: block; font-size: 0.75em; color: #444; }
-.type { padding: 0 0.4em; margin: 0 0 0 0.3em; font-size: 0.75em; border: 1px solid #bbb; border-radius: 4px; }
+:root { color-scheme: dark; --page: #0e1015; --panel: #161920; --raised: #1d212a; --card: #232833; --line: #2b303c; --text: #e4e7ee; --muted: #8a92a6; --ink: #14161b; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 1.75em 2em; background: var(--page); color: var(--text); font-size: 14px; line-height: 1.4; }
+h1 { font-size: 1.35em; font-weight: 600; letter-spacing: 0.01em; margin: 0 0 0.9em; }
+table { border-collapse: separate; border-spacing: 6px; width: 100%; table-layout: fixed; margin: 0 -6px; }
+th, td { padding: 0.55em 0.6em; vertical-align: top; text-align: left; border-radius: 8px; }
+th { background: var(--raised); color: var(--muted); font-size: 0.78em; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; border-top: 3px solid var(--accent, var(--line)); }
+td { background: var(--panel); }
+th.group { width: 6em; background: transparent; border-top: none; color: var(--text); }
+th.lane { width: 14em; background: var(--panel); border-top: none; border-left: 4px solid var(--accent, var(--line)); color: var(--text); font-size: 0.9em; font-weight: normal; letter-spacing: normal; text-transform: none; }
+th.closed { opacity: 0.6; }
+th:empty { background: transparent; border: none; }
+.card { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 0.45em 0.55em; margin-bottom: 0.45em; font-size: 0.92em; box-shadow: 0 1px 2px rgb(0 0 0 / 0.35); }
+.card:last-child { margin-bottom: 0; }
+.id { font-family: ui-monospace, Menlo, monospace; font-size: 0.85em; color: var(--muted); }
+.legend { color: var(--muted); font-size: 0.85em; margin: 0 0 1em; }
+.legend span, .step { display: inline-block; background: var(--accent); color: var(--ink); border-radius: 999px; font-weight: 600; }
+.legend span { padding: 0.15em 0.65em; margin-left: 0.35em; }
+.step { padding: 0 0.5em; margin-left: 0.35em; font-size: 0.75em; }
+.type { display: inline-block; padding: 0 0.5em; margin-left: 0.35em; font-size: 0.75em; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; }
+.owner { display: block; margin-top: 0.2em; font-size: 0.78em; color: var(--muted); }
 </style>
 </head>
 <body>
 <h1>mama → microboard</h1>
-<p class="legend">macrosteps: <span style="background: #f6c6c6">new</span><span style="background: #f6eba8">why</span><span style="background: #f6eba8">what</span><span style="background: #f6eba8">how</span><span style="background: #c8eac4">implement</span><span style="background: #c8eac4">ship</span><span style="background: #c6dcf6">close</span></p>
+<p class="legend">macrosteps: <span style="--accent: #f6c6c6">new</span><span style="--accent: #f6eba8">why</span><span style="--accent: #f6eba8">what</span><span style="--accent: #f6eba8">how</span><span style="--accent: #c8eac4">implement</span><span style="--accent: #c8eac4">ship</span><span style="--accent: #c6dcf6">close</span></p>
 <table>
 <tr><th class="group"></th><th class="lane"></th><th class="open" title="not yet ready to be worked on">todo</th><th class="open" title="ready, waiting for an agent">queued</th><th class="open" title="an agent is working on it">doing</th><th class="closed" title="finished">done</th><th class="closed" title="stopped, won&#x27;t be finished">cancelled</th><th class="closed" title="trimmed from this macroitem">not-needed</th></tr>
-<tr><th class="group" rowspan="2">none</th><th class="lane" style="background: #f6eba8"><span class="id">000001</span><br>standalone-functional-design</th><td><div class="card" style="background: #e2e2e2"><span class="id">000001_001</span> write-functional-design<span class="step" style="background: #f6eba8">what</span></div><div class="card" style="background: #e2e2e2"><span class="id">000001_002</span> review-functional-design<span class="step" style="background: #f6eba8">what</span></div><div class="card" style="background: #e2e2e2"><span class="id">000001_003</span> human-review<span class="step" style="background: #f6eba8">what</span></div></td><td></td><td></td><td></td><td></td><td></td></tr>
-<tr><th class="lane" style="background: #f6eba8"><span class="id">000002</span><br>standalone-technical-design</th><td><div class="card" style="background: #e2e2e2"><span class="id">000002_001</span> write-technical-design<span class="step" style="background: #f6eba8">how</span></div><div class="card" style="background: #e2e2e2"><span class="id">000002_002</span> review-technical-design<span class="step" style="background: #f6eba8">how</span></div><div class="card" style="background: #e2e2e2"><span class="id">000002_003</span> review-architecture<span class="step" style="background: #f6eba8">how</span></div><div class="card" style="background: #e2e2e2"><span class="id">000002_004</span> human-review<span class="step" style="background: #f6eba8">how</span></div></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><th class="group" rowspan="2">none</th><th class="lane" style="--accent: #f6eba8"><span class="id">000001</span><br>standalone-functional-design</th><td><div class="card" style="--accent: #e2e2e2"><span class="id">000001_002</span> review-functional-design<span class="step" style="--accent: #f6eba8">what</span></div><div class="card" style="--accent: #e2e2e2"><span class="id">000001_003</span> human-review<span class="step" style="--accent: #f6eba8">what</span></div></td><td></td><td></td><td><div class="card" style="--accent: #e2e2e2"><span class="id">000001_001</span> write-functional-design<span class="step" style="--accent: #f6eba8">what</span><span class="owner">mama/lead-engineer</span></div></td><td></td><td></td></tr>
+<tr><th class="lane" style="--accent: #f6eba8"><span class="id">000002</span><br>standalone-technical-design</th><td><div class="card" style="--accent: #e2e2e2"><span class="id">000002_001</span> write-technical-design<span class="step" style="--accent: #f6eba8">how</span></div><div class="card" style="--accent: #e2e2e2"><span class="id">000002_002</span> review-technical-design<span class="step" style="--accent: #f6eba8">how</span></div><div class="card" style="--accent: #e2e2e2"><span class="id">000002_003</span> review-architecture<span class="step" style="--accent: #f6eba8">how</span></div><div class="card" style="--accent: #e2e2e2"><span class="id">000002_004</span> human-review<span class="step" style="--accent: #f6eba8">how</span></div></td><td></td><td></td><td></td><td></td><td></td></tr>
 </table>
 </body>
 </html>

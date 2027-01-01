@@ -46,3 +46,8 @@ Felix, 2027-01-01 23:58 to 2027-01-02 00:33: make fx-macromail a standalone util
 - **fx-microharness:** a trusted way to tell a safe script or hook which agent is calling; general event hooks (end of turn, agent start); the three nudge levels
 - **FXMacroscope:** whole-app background tasks; a way for them to nudge agents at a level; the watcher keeps presence up to date
 - **Safe scripts:** the MICA wrappers (register, send, reply, check, read, archive, keep), the end-of-turn hook script, the MICA skill
+
+
+## Plan
+
+- 2027-01-02 00:37:11+11:00: functional design rewritten for standalone fx-macromail; waiting for its review
