@@ -213,6 +213,7 @@ How standalone fx-macromail works inside.
   - the line's agent field is the caller's address
   - a command with no identity (`init`, `register`) leaves the field out, as the shared format does
   - a write that fails is dropped, never an error
+  - only `watch` passes `echo`, so a one-shot command's stderr holds only what agents need to read
 - **The deadline:** every command but `watch`, with stdin not a terminal, arms a timer of `deadline` seconds
   - on expiry it appends every thread's stack to `deadline.log` in the log folder and exits 1
   - if that can't be opened, the stacks go to stderr

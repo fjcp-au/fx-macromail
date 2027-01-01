@@ -446,6 +446,24 @@ class TestDeadlineAndLog:
         last = (logs_folder() / CURRENT).read_text(encoding="utf-8").splitlines()[-1]
         assert " agent fx/me " in last
 
+    def test_a_one_shot_command_keeps_its_log_off_stderr(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        capsys.readouterr()
+        stdin(monkeypatch, "# Hi\n\nText.\n")
+
+        assert as_(registered, "send", "--to", "fx/you") == 0
+        assert " mail: sent " in (logs_folder() / CURRENT).read_text(encoding="utf-8")
+        assert capsys.readouterr().err == ""
+
+    @pytest.mark.parametrize(("command", "echo"), [(["watch", "--run", "true"], True), (["check"], False)])
+    def test_only_watch_echoes_its_log(self, registered: Path, po: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], echo: bool) -> None:
+        echoes: list[bool] = []
+        monkeypatch.setattr(cli, "init_log", lambda *_, echo, **__: echoes.append(echo))
+
+        with watch_lock(PostOffice(po, Source.OPTION)):
+            as_(registered, *command)
+
+        assert echoes == [echo]
+
 
 class TestWatch:
     def test_it_runs_the_command_for_waiting_mail_and_stops_on_sigterm(self, registered: Path, other: Path, po: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:

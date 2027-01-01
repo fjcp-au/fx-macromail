@@ -421,9 +421,10 @@ def _write(output: str, text: str) -> None:
 def _start_log(args: Namespace, settings: Settings, identity: Identity | None) -> None:
     """
     Logs at `--log-level`, else the settings' `log-level`, each line naming the caller's address when there is an identity.
+    Only `watch` echoes its log to stderr: a one-shot command's stderr is for its errors and notes, which agents read.
     """
 
-    init_log(parse_level(args.log_level or settings.log_level), settings.log_keep_days, agent=None if identity is None else identity.address)
+    init_log(parse_level(args.log_level or settings.log_level), settings.log_keep_days, agent=None if identity is None else identity.address, echo=args.command == "watch")
 
 
 def _shipped_settings() -> Settings:

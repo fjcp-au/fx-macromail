@@ -318,6 +318,7 @@ Message text...
 - **Logged at info:** `init`, `register`, `alias`, each message sent (id, from, to, priority), `archive`, `keep`, and `watch` starting and stopping
 - **At debug:** presence changes, and each command `watch` runs
 - **Never logged:** a message's subject or body
+- **Only `watch` echoes its log to stderr:** a one-shot command keeps stderr for its errors and notes
 - **A hung command leaves evidence:** a one-shot command run with stdin not a terminal gives up after `deadline` seconds
   - it writes every thread's stack to `deadline.log` in the log folder, then exits 1
   - `watch` runs for good, so it has no deadline
