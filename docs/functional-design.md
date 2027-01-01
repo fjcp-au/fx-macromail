@@ -288,7 +288,10 @@ Message text...
 - **Messages** are counted once each, by id, per pair of addresses
 - **`--since`** counts only those created since WHEN
 - **Threads** are grouped by `in-reply-to`: the newest message's sender waits on its recipient, for as long as since it was sent
-- **Settled threads** (the newest archived by its recipient) are hidden unless `--all`
+- **Settled threads** wait on nobody, and are hidden unless `--all`:
+  - the newest message is marked `no-reply-needed`
+  - its recipient has archived it
+  - its recipient has no mailbox now
 - **Warnings:** a thread at or near its limit (within 2 of it), an inbox message over a day old, a message that can't be read
 - **`--json`** for tools, **`--dot`** a Graphviz graph, **`--svg`** drawn with `dot` when it is installed
 - **`--match`** keeps only mail to or from the addresses it matches

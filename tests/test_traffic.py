@@ -70,6 +70,27 @@ class TestThreads:
         assert "Waiting, oldest first:\n  none\n  (1 more whose newest message" in found.to_text()
         assert "fx/mama waiting on fx/arch" in found.to_text(everything=True)
 
+    def test_a_thread_whose_newest_message_needs_no_reply_waits_on_nobody(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(arch, mama, "archive", "20261108T010000Z-aaaa", "2026-11-08T01:00:00+00:00")
+        delivered(mama, arch, "inbox",   "20261108T020000Z-bbbb", "2026-11-08T02:00:00+00:00", reply="20261108T010000Z-aaaa", length=2, extra="no-reply-needed: true\n")
+
+        found    = traffic(office)
+        [thread] = found.threads()
+
+        assert (thread.state, thread.needs_no_reply, thread.settled) == (State.INBOX, True, True)
+        assert "Waiting, oldest first:\n  none\n  (1 more whose newest message needs no reply" in found.to_text()
+        assert "in fx/arch's inbox, no reply needed)" in found.to_text(everything=True)
+        assert "waiting" not in found.to_dot()
+        assert json.loads(found.to_json())["threads"][0]["no_reply_needed"] is True
+
+    def test_a_reply_to_a_message_that_needed_none_waits_again(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(arch, mama, "archive", "20261108T010000Z-aaaa", "2026-11-08T01:00:00+00:00", extra="no-reply-needed: true\n")
+        delivered(mama, arch, "inbox",   "20261108T020000Z-bbbb", "2026-11-08T02:00:00+00:00", reply="20261108T010000Z-aaaa", length=2)
+
+        [thread] = traffic(office).threads()
+
+        assert (thread.waiter, thread.settled) == ("fx/mama", False)
+
     def test_a_reply_in_the_same_second_is_the_newest_whatever_its_id(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
         delivered(arch, mama, "archive", "20261108T010000Z-ffff", "2026-11-08T01:00:00+00:00")
         delivered(mama, arch, "inbox",   "20261108T010000Z-0000", "2026-11-08T01:00:00+00:00", reply="20261108T010000Z-ffff", length=2)
@@ -208,10 +229,10 @@ class TestFormats:
 
         assert (data["generated"], data["since"], data["addresses"]) == ("2026-11-09T23:00:00+11:00", "2026-11-01T11:00:00+11:00", ["fx/arch", "fx/macs", "fx/mama"])
         assert data["pairs"] == [{"from": "fx/arch", "to": "fx/macs", "count": 1}, {"from": "fx/arch", "to": "fx/mama", "count": 1}]
-        assert data["threads"][0] == {"root": "x", "newest": "x", "subject": "Subject", "from": "fx/arch", "to": "fx/mama", "created": None, "waiting_seconds": None, "thread_length": 1, "state": "inbox"}
+        assert data["threads"][0] == {"root": "x", "newest": "x", "subject": "Subject", "from": "fx/arch", "to": "fx/mama", "created": None, "waiting_seconds": None, "thread_length": 1, "state": "inbox", "no_reply_needed": False}
         assert data["threads"][2] == {
             "root": "20261109T094600Z-aaaa", "newest": "20261109T094600Z-aaaa", "subject": "Subject", "from": "fx/arch", "to": "fx/macs",
-            "created": "2026-11-09T20:46:00+11:00", "waiting_seconds": 8040, "thread_length": 1, "state": "inbox",
+            "created": "2026-11-09T20:46:00+11:00", "waiting_seconds": 8040, "thread_length": 1, "state": "inbox", "no_reply_needed": False,
         }
         assert [thread["state"] for thread in data["threads"]] == ["inbox", "archived", "inbox"]
         assert data["warnings"] == []

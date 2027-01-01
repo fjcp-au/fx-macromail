@@ -96,7 +96,7 @@ class Message:
 @dataclass(frozen=True)
 class Thread:
     """
-    A thread's newest message's sender waits on its recipient, until the recipient writes again.
+    A thread's newest message's sender waits on its recipient, until the recipient writes again; not when that message needs no reply, nor once its recipient has archived it or has no mailbox.
     """
 
     root:   MessageID
@@ -110,6 +110,14 @@ class Thread:
     @property
     def waited_on(self) -> Address:
         return self.newest.envelope.recipient
+
+    @property
+    def needs_no_reply(self) -> bool:
+        return self.newest.envelope.no_reply_needed
+
+    @property
+    def settled(self) -> bool:
+        return self.needs_no_reply or self.state in SETTLED
 
 
 @dataclass(frozen=True)
@@ -245,7 +253,7 @@ class Traffic:
         lines += ["", "Waiting, oldest first:", *(_or_none([f"  {self._thread_line(thread)}" for thread in shown_]))]
 
         if hidden:
-            lines.append(f"  ({hidden} more whose newest message its recipient has archived, or whose recipient has no mailbox now: --all lists them)")
+            lines.append(f"  ({hidden} more whose newest message needs no reply, or its recipient has archived, or whose recipient has no mailbox now: --all lists them)")
 
         lines += ["", "Warnings:", *(_or_none([f"  {concern.kind}: {concern.id + ': ' if concern.id else ''}{concern.detail}" for concern in self.concerns(threads)]))]
         return "\n".join(lines) + "\n"
@@ -261,7 +269,8 @@ class Traffic:
     def _thread_line(self, thread: Thread) -> str:
         newest = thread.newest
         since  = f"{duration(self.now - newest.moment)}, since {shown(newest.moment, self.now)}" if newest.moment else "since an unknown time"
-        return f'{thread.waiter} waiting on {thread.waited_on}: {since}: "{newest.envelope.subject}" ({newest.id}, {newest.envelope.thread_length} in the thread, {self._where(thread)})'
+        marks  = ", no reply needed" if thread.needs_no_reply else ""
+        return f'{thread.waiter} waiting on {thread.waited_on}: {since}: "{newest.envelope.subject}" ({newest.id}, {newest.envelope.thread_length} in the thread, {self._where(thread)}{marks})'
 
     def _where(self, thread: Thread) -> str:
         match thread.state:
@@ -295,6 +304,7 @@ class Traffic:
             "waiting_seconds": int((self.now - newest.moment).total_seconds()) if newest.moment else None,
             "thread_length":   newest.envelope.thread_length,
             "state":           str(thread.state),
+            "no_reply_needed": thread.needs_no_reply,
         }
 
     def to_dot(self, everything: bool = False) -> str:
@@ -369,7 +379,7 @@ def _root_of(message: Message, by_id: dict[MessageID, list[Message]]) -> Key:
 
 
 def _shown(threads: list[Thread], everything: bool) -> list[Thread]:
-    return threads if everything else [thread for thread in threads if thread.state not in SETTLED]
+    return threads if everything else [thread for thread in threads if not thread.settled]
 
 
 def _or_none(lines: list[str]) -> list[str]:
