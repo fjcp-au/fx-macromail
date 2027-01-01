@@ -97,21 +97,53 @@ class PostOffice:
         return self._upgrade(text)
 
     def _upgrade(self, shipped_text: str) -> list[str]:
+        """
+        Appends each missing setting with the comment lines just above it in the shipped file, which is flat: no tables, each value on one line.
+        """
+
         table   = read(self.config_path, POSTOFFICE_FORMAT)
-        missing = [line for line in shipped_text.splitlines() if (match := SETTING.match(line)) and match[1] not in table]
+        missing = [setting for setting in settings_of(shipped_text) if setting.key not in table]
 
         if not missing:
             return [f"{self.root} is already a post office, with every setting"]
 
         current = self.config_path.read_text(encoding="utf-8")
-        updated = current + ("" if current.endswith("\n") else "\n") + "".join(f"{line}\n" for line in missing)
+        updated = current + ("" if current.endswith("\n") else "\n") + "".join(f"\n{setting.block}" for setting in missing)
         checked(tomllib.loads(updated), self.config_path, POSTOFFICE_FORMAT)
         replace_whole(updated.encode(), self.config_path)
 
-        for line in missing:
-            logger.info("added the setting %r to %s", line, self.config_path)
+        for setting in missing:
+            logger.info("added the setting %r to %s", setting.line, self.config_path)
 
-        return [f"added the setting: {line}" for line in missing]
+        return [f"added the setting: {setting.line}" for setting in missing]
+
+
+@dataclass(frozen=True)
+class ShippedSetting:
+    key:   str
+    line:  str
+    block: str
+
+
+def settings_of(text: str) -> list[ShippedSetting]:
+    """
+    Each setting line of a flat TOML file, with its block: the comment lines just above it, then the line.
+    """
+
+    found:    list[ShippedSetting] = []
+    comments: list[str]            = []
+
+    for line in text.splitlines():
+        if line.startswith("#"):
+            comments.append(line)
+            continue
+
+        if match := SETTING.match(line):
+            found.append(ShippedSetting(match[1], line, "".join(f"{each}\n" for each in [*comments, line])))
+
+        comments = []
+
+    return found
 
 
 def default_root() -> Path:

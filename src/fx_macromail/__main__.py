@@ -65,6 +65,9 @@ def run(args: Namespace) -> int:
     identity = None if args.command == "register" else Identity.locate(args.identity, Path.cwd())
     context  = Context(identity, PostOffice.locate(args.post_office, identity))
 
+    if args.command != "init":
+        _start_log(args, context.post_office.settings())
+
     match args.command:
         case "init":      return _init(context, args)
         case "register":  return _register(context, args)
@@ -93,9 +96,7 @@ def _init(context: Context, args: Namespace) -> int:
 
 
 def _register(context: Context, args: Namespace) -> int:
-    office = context.post_office
-    _start_log(args, office)
-
+    office   = context.post_office
     path     = (args.identity or Path(IDENTITY_NAME)).absolute()
     identity = Identity(path, args.name, office.root if args.post_office is not None else None)
     mailbox  = register(office.mailboxes, args.name, identity)
@@ -105,10 +106,8 @@ def _register(context: Context, args: Namespace) -> int:
 
 
 def _whoami(context: Context, args: Namespace) -> int:
-    caller = context.caller
-    office = context.post_office
-    _start_log(args, office)
-
+    caller  = context.caller
+    office  = context.post_office
     mailbox = office.mailbox(caller.address)
 
     if not mailbox.is_registered():
@@ -123,23 +122,29 @@ def _whoami(context: Context, args: Namespace) -> int:
 def _alias(context: Context, args: Namespace) -> int:
     caller = context.caller
     office = context.post_office
-    _start_log(args, office)
-
-    made = alias(office.mailboxes, args.alias, office.mailbox(caller.address))
+    made   = alias(office.mailboxes, args.alias, office.mailbox(caller.address))
     print(f"registered {made.address} as an alias of {caller.address}")
     return EXIT_OK
 
 
 def _addresses(context: Context, args: Namespace) -> int:
-    office = context.post_office
-    _start_log(args, office)
+    unreadable = False
 
-    for mailbox in office.all_mailboxes():
-        if args.match is None or matches(mailbox.address, args.match):
+    for mailbox in context.post_office.all_mailboxes():
+        if args.match is not None and not matches(mailbox.address, args.match):
+            continue
+
+        try:
             owner = mailbox.registration().alias_of
-            print(mailbox.address if owner is None else f"{mailbox.address} -> {owner}")
 
-    return EXIT_OK
+        except (ConfigError, OSError) as error:
+            print(f"warning: {mailbox.registration_path} can't be read: {error}", file=sys.stderr)
+            unreadable = True
+            continue
+
+        print(mailbox.address if owner is None else f"{mailbox.address} -> {owner}")
+
+    return EXIT_FAIL if unreadable else EXIT_OK
 
 
 def _send(context: Context, args: Namespace) -> int:
@@ -199,7 +204,6 @@ def _archive(context: Context, args: Namespace) -> int:
 def _mail(context: Context, args: Namespace) -> Mail:
     caller = context.caller
     office = context.post_office
-    _start_log(args, office)
     return Mail.from_mailbox(office.mailbox(caller.address), office.settings())
 
 
@@ -241,7 +245,7 @@ def _write(output: str, text: str) -> None:
         Path(output).write_text(text, encoding="utf-8")
 
 
-def _start_log(args: Namespace, office: PostOffice | None) -> None:
+def _start_log(args: Namespace, settings: Settings | None) -> None:
     """
     Logs at `--log-level`, else the post office's `log-level`; `init`, before there is one, at the shipped one's.
     """
@@ -249,8 +253,8 @@ def _start_log(args: Namespace, office: PostOffice | None) -> None:
     if args.log_level is not None:
         level = args.log_level
 
-    elif office is not None:
-        level = office.settings().log_level
+    elif settings is not None:
+        level = settings.log_level
 
     else:
         level = Settings.from_text(shipped(CONFIG), Path("shipped", CONFIG)).log_level

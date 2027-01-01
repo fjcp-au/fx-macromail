@@ -84,10 +84,14 @@ class Mailbox:
 
 def register(mailboxes: Path, name: str, identity: Identity) -> Mailbox:
     """
-    Makes the mailbox, claims its name last, then writes the identity file; if that fails, the name is released, so it is never taken with no identity to use it.
+    Makes the mailbox, claims its name last, then writes the identity file; if that fails, the name is released, so it is never taken with no identity to use it,
+    and the empty folders this call made are removed, so none is left a stray. A lost claim removes nothing: the folders are the winner's now.
     """
 
     mailbox = Mailbox(mailboxes, _valid(name))
+
+    if mailbox.is_registered():
+        raise MailboxError(f"{mailbox.address} is taken")
 
     if identity.path.exists() or identity.path.is_symlink():
         raise MailboxError(f"{identity.path} already exists: an identity file is never replaced")
@@ -96,17 +100,16 @@ def register(mailboxes: Path, name: str, identity: Identity) -> Mailbox:
         raise MailboxError(f"{identity.path.parent} can't be written, so the identity file can't go there")
 
     mailbox.check_links()
-
-    for mail_folder in MAIL_FOLDERS:
-        (mailbox.folder / mail_folder).mkdir(parents=True, exist_ok=True)
-
+    made = _make_folders(mailbox)
     mailbox.claim(Registration(mailbox.address, _now()))
 
     try:
         identity.write_new()
 
     except OSError as error:
+        _remove_empty(made)  # the mail folders go while the name is still held, so no new owner loses them
         mailbox.registration_path.unlink()
+        _remove_empty(made)
         raise MailboxError(f"{identity.path} can't be written ({error}), so {mailbox.address} is free again") from error
 
     logger.info("registered %s, identity %s", mailbox.address, identity.path)
@@ -135,7 +138,7 @@ def alias(mailboxes: Path, name: str, owner: Mailbox) -> Mailbox:
 
 def mailboxes_in(mailboxes: Path) -> list[Mailbox]:
     """
-    Every folder under `mailboxes/` holding a `mailbox.toml`, sorted, never following a link nor entering a mail folder.
+    Every folder under `mailboxes/` holding a `mailbox.toml` that is not a link, sorted, never following a link nor entering a mail folder.
     """
 
     found: list[Mailbox] = []
@@ -144,10 +147,38 @@ def mailboxes_in(mailboxes: Path) -> list[Mailbox]:
         here       = Path(top)
         folders[:] = sorted(name for name in folders if name not in RESERVED and not (here / name).is_symlink())
 
-        if REGISTRATION in files and here != mailboxes:
+        if REGISTRATION in files and here != mailboxes and not (here / REGISTRATION).is_symlink():
             found.append(Mailbox(mailboxes, from_folder(mailboxes, here)))
 
     return sorted(found, key=lambda mailbox: mailbox.address)
+
+
+def _make_folders(mailbox: Mailbox) -> list[Path]:
+    """
+    Makes the mailbox's folders, from `mailboxes/` down, and returns those that were not there before.
+    """
+
+    parts   = mailbox.address.split("/")
+    folders = [mailbox.mailboxes.joinpath(*parts[:end]) for end in range(1, len(parts) + 1)] + [mailbox.folder / name for name in MAIL_FOLDERS]
+    made    = [path for path in folders if not path.exists()]
+
+    for path in folders:
+        path.mkdir(parents=True, exist_ok=True)
+
+    return made
+
+
+def _remove_empty(folders: list[Path]) -> None:
+    """
+    Removes each folder that is still empty, deepest first; one another register has filled meanwhile stays.
+    """
+
+    for path in reversed(folders):
+        try:
+            path.rmdir()
+
+        except OSError:
+            continue
 
 
 def _valid(name: str) -> Address:

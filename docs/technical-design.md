@@ -97,8 +97,9 @@ How standalone fx-macromail works inside.
   2. validate ALIAS and make its folder with `os.makedirs(exist_ok=True)`
   3. claim it: link a `mailbox.toml` with `alias-of` in with `link_new()`
   - an alias has no mail folders and no identity file
-- **The mailbox walk** (`PostOffice.mailboxes()`): `os.walk` over `mailboxes/`, not following links
-  - it yields a `Mailbox` for each folder holding `mailbox.toml`, marked when it is an alias
+- **The mailbox walk** (`PostOffice.all_mailboxes()`): `os.walk` over `mailboxes/`, not following links
+  - it yields a `Mailbox` for each folder holding a `mailbox.toml` that is not a link
+  - `mailbox.registration()` says whether it is an alias
   - it doesn't enter `inbox`, `sent` or `archive` folders
   - `watch`, `check`, `traffic` and `doctor`'s folder checks skip aliases
 - **Matching:** `fnmatch.fnmatchcase(address, pattern)`, whose `*` also matches `/`

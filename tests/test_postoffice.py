@@ -2,6 +2,8 @@
 The post office: which one is used, `init` making one or adding settings to it, and refusing a folder that isn't one.
 """
 
+import tomllib
+
 from pathlib import Path
 
 import pytest
@@ -9,7 +11,7 @@ import pytest
 from fx_macromail.config     import ConfigError
 from fx_macromail.identity   import Identity
 from fx_macromail.mailbox    import register
-from fx_macromail.postoffice import PostOffice, PostOfficeError, Source, default_root
+from fx_macromail.postoffice import SETTING, PostOffice, PostOfficeError, Source, default_root, settings_of
 from fx_macromail.templates  import shipped
 
 
@@ -61,6 +63,22 @@ class TestInit:
         assert office.settings().thread_limit == 12
         assert office.settings().deadline == 20.0
         assert office.settings().log_level == "info"
+
+    def test_each_added_setting_comes_with_its_comment(self, office: PostOffice) -> None:
+        office.config_path.write_text(shipped("config.toml").replace("log-keep-days = 30", ""), encoding="utf-8")
+
+        office.init()
+
+        assert office.config_path.read_text(encoding="utf-8").endswith("\n\n# How many days of log files are kept.\nlog-keep-days = 30\n")
+
+    def test_the_shipped_config_is_flat_so_the_upgrade_can_append_to_it(self) -> None:
+        lines = [line for line in shipped("config.toml").splitlines() if line and not line.startswith("#")]
+
+        assert all(SETTING.match(line) and len(tomllib.loads(line)) == 1 for line in lines)
+        assert [setting.key for setting in settings_of(shipped("config.toml"))] == list(tomllib.loads(shipped("config.toml")))
+
+    def test_a_setting_after_a_blank_line_has_no_comment(self) -> None:
+        assert settings_of("# header\n\nformat = 1\n")[0].block == "format = 1\n"
 
     def test_it_makes_a_missing_mailboxes_folder(self, office: PostOffice) -> None:
         office.mailboxes.rmdir()

@@ -147,10 +147,32 @@ class TestAddresses:
         assert main(["addresses", "--post-office", str(po)]) == 0
         assert capsys.readouterr().out == ""
 
+    def test_an_unreadable_registration_is_warned_of_and_the_rest_listed(self, registered: Path, other: Path, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        (broken := Mailbox(po / "mailboxes", "fx/me").registration_path).write_text("not toml [", encoding="utf-8")
+        capsys.readouterr()
+
+        assert main(["addresses", "--post-office", str(po)]) == 1
+        out, err = capsys.readouterr()
+        assert out == "fx/you\n"
+        assert f"warning: {broken} can't be read:" in err
+
 
 class TestOptions:
     def test_an_option_before_the_command_is_kept(self, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
         assert main(["--post-office", str(po), "addresses"]) == 0
+
+    def test_given_before_and_after_the_command_the_later_wins(self, po: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert main(["--post-office", str(tmp_path / "none"), "whoami", "--post-office", str(po)]) == 1
+        assert "no identity file" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("command", [
+        ["register", "fx/x"], ["whoami"], ["alias", "fx/x"], ["addresses"], ["send", "--to", "fx/x"], ["reply", "-m", "x-1"],
+        ["check"], ["read", "--new"], ["keep", "-m", "x-1"], ["archive", "-m", "x-1"],
+    ])
+    def test_every_command_but_init_refuses_a_folder_that_is_not_a_post_office_whatever_the_log_level(self, command: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert main([*command, "--log-level", "debug", "--post-office", str(tmp_path / "typo")]) == 1
+        assert "is not a post office: run `macromail init`" in capsys.readouterr().err
+        assert not (tmp_path / "typo").exists()
 
     def test_an_empty_path_is_a_usage_error(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit) as exit:

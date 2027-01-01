@@ -73,7 +73,30 @@ class TestRegister:
             register(mailboxes, "fx/arch", identity_in(tmp_path))
 
         assert not Mailbox(mailboxes, "fx/arch").is_registered()
-        assert Mailbox(mailboxes, "fx/arch").inbox.is_dir()
+        assert os.listdir(mailboxes) == []
+
+    def test_a_failed_identity_write_keeps_folders_that_were_there(self, owner: Mailbox, mailboxes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def fail(self: Identity) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(Identity, "write_new", fail)
+        (owner.folder / "child").mkdir()
+        (other := tmp_path / "other").mkdir()
+
+        with pytest.raises(MailboxError, match="free again"):
+            register(mailboxes, "fx/owner/child", identity_in(other, "fx/owner/child"))
+
+        assert sorted(os.listdir(owner.folder)) == ["archive", "child", "inbox", "mailbox.toml", "sent"]
+        assert os.listdir(owner.folder / "child") == []
+
+    def test_a_name_that_is_an_alias_is_refused_leaving_its_folder_as_it_was(self, owner: Mailbox, mailboxes: Path, tmp_path: Path) -> None:
+        old = alias(mailboxes, "fx/old", owner)
+        (other := tmp_path / "other").mkdir()
+
+        with pytest.raises(MailboxError, match="fx/old is taken"):
+            register(mailboxes, "fx/old", identity_in(other, "fx/old"))
+
+        assert os.listdir(old.folder) == ["mailbox.toml"]
 
     def test_a_mailbox_may_hold_another(self, owner: Mailbox, mailboxes: Path, tmp_path: Path) -> None:
         (other := tmp_path / "other").mkdir()
@@ -97,6 +120,7 @@ class TestRegister:
 
         assert (second / IDENTITY_NAME).is_file()
         assert not (tmp_path / IDENTITY_NAME).exists()
+        assert all(folder.is_dir() for folder in (Mailbox(mailboxes, "fx/arch").inbox, Mailbox(mailboxes, "fx/arch").sent, Mailbox(mailboxes, "fx/arch").archive))
 
 
 class TestLinks:
@@ -164,6 +188,8 @@ class TestWalk:
         (owner.inbox / "mailbox.toml").write_text("", encoding="utf-8")
         (mailboxes / "empty").mkdir()
         (mailboxes / "mailbox.toml").write_text("", encoding="utf-8")
+        (mailboxes / "linked-file").mkdir()
+        (mailboxes / "linked-file" / "mailbox.toml").symlink_to(owner.registration_path)
 
         assert mailboxes_in(mailboxes) == [owner]
 
