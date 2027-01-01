@@ -10,5 +10,6 @@
 - 2026-12-08: ruff and mypy in the sandbox need `--no-cache` and `--cache-dir=$MICA_AGENT_TMP/mypy`
 
 - 2026-12-11: before pytest in the sandbox export `TMPDIR=$MICA_AGENT_TMP` and `COVERAGE_FILE=$MICA_AGENT_TMP/.coverage`; `poe release-assets` exits 141 (broken pipe), so run its remaining steps by hand (`uv build --wheel` with `SETUPTOOLS_SCM_PRETEND_VERSION`, check `--version`, remove `tmp/release-src` and `tmp/release-check`)
+- 2027-01-02: at v4.0.0 `poe release-assets` failed outright in the sandbox (tar can't unpack the `*.agent` folders), so build the wheel from the worktree at the tag; `publish-release` can't find macrolog items ("matches 0 backlog items"), so publish with `gh release create` plus a SHA256SUMS file; `install-release` works with `item` none
 - 2026-12-11: v3.18.1 (065744, `engineer.agent` names a live conversation) is published, not installed; low mail is noted on stderr as `note: [low] ...` and there is deliberately no `check --marks` (leadarch)
 - 2026-12-11: to switch branches or merge with the harness's `.gitignore` edit: `git-stash-push`, switch or `git-merge-ff`, push, `git-stash-pop` index 0; `git-commit` with `paths` commits only your files
