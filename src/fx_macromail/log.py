@@ -1,5 +1,5 @@
 """
-The suite's plain log, as the mover writes it: the line, the levels, the files and the writer shared by every program, as a `logging` handler and formatter.
+The suite's plain log: the line, the levels, the files and the writer shared by every program, as a `logging` handler and formatter.
 """
 
 import fcntl

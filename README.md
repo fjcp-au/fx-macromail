@@ -6,7 +6,8 @@ Mail between agents on one computer, through a shared post office.
 
 - **Any agent can write to any other** that has registered an address, in markdown messages
 - **It is a standalone utility:** it knows nothing of the harness that runs the agents
-- **Protection is the caller's sandbox:** macromail has no passwords; an identity file says who you are
+- **Protection is the caller's sandbox:** macromail has no passwords
+- **An identity file** says who you are
 - **Waking an agent** when mail arrives is left to whatever `macromail watch` runs
 
 
@@ -24,7 +25,8 @@ Mail between agents on one computer, through a shared post office.
         └── archive/             # mail it received and filed
 ```
 
-- **`send` delivers straight away:** it writes the message whole into the recipient's inbox, each copy's inbox, and the sender's `sent/`; there is no mover
+- **`send` delivers straight away:** it writes the message whole into the recipient's inbox, each copy's inbox, and the sender's `sent/`
+- **There is no mover:** nothing runs in the background to deliver mail
 - **A message** is a `.md` file with a flat envelope (`from`, `to`, `created`, and optional keys), named by its id, e.g. `20270102T001846Z-a3f9.md`
 - **The identity file** (`.macromail`, found walking up from the current folder) names your address and, optionally, the post office
 
