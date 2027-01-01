@@ -12,18 +12,10 @@ from typing   import Any
 
 import pytest
 
-from conftest import Recorder, Spaces, envelope_text, make_macrospace
-
-from fx_macromail          import log
-from fx_macromail.__main__ import main
-from fx_macromail.log      import Formatter, Handler, Writer
-from fx_macromail.protocol import Restart
-from fx_macromail.runner   import Runner
-from fx_macromail.scanner  import Mover
-from fx_macromail.settings import SettingsSource
+from fx_macromail     import log
+from fx_macromail.log import Formatter, Handler, Writer
 
 
-ID      = "20261031094458-mica-macs.md"
 FIXTURE = Path(__file__).parent / "fixtures" / "log"
 NOW     = datetime.fromisoformat("2026-12-05T00:12:03.481+08:00")
 
@@ -79,7 +71,10 @@ class TestFixtureDrift:
 
     def owner(self) -> Path:
         found = [parent / self.OWNER for parent in Path(__file__).resolve().parents if (parent / self.OWNER).is_dir()]
-        assert found, f"the fixture's owner, {self.OWNER}, is not found above {FIXTURE}"
+
+        if not found:
+            pytest.skip(f"the fixture's owner, {self.OWNER}, is not checked out above {FIXTURE}: the copy can't be compared here")
+
         return found[0]
 
     @pytest.mark.parametrize("name", ["files.json", "lines.json"])
@@ -343,111 +338,3 @@ class TestInit:
         assert (home / ".local" / "state" / "fx-agents" / "logs" / "fx-macromail" / log.CURRENT).is_symlink()
 
 
-class TestMoverLines:
-    @pytest.fixture(autouse=True)
-    def debug(self, caplog: pytest.LogCaptureFixture) -> None:
-        caplog.set_level(logging.DEBUG, logger="fx_macromail")
-
-    def lines(self, caplog: pytest.LogCaptureFixture) -> list[tuple[str, str, str]]:
-        return [(record.levelname, record.name.removeprefix("fx_macromail."), record.getMessage()) for record in caplog.records]
-
-    def test_a_delivery_is_logged_at_debug(self, caplog: pytest.LogCaptureFixture, mover: Mover, spaces: Spaces) -> None:
-        mica, macs = spaces.new("mica", "mica"), spaces.new("macs", "macs")
-        mica.post(ID, envelope_text("mica", "macs"))
-        mover.load([mica.root, macs.root])
-        caplog.clear()
-
-        mover.scan()
-
-        assert self.lines(caplog) == [("DEBUG", "scanner", f"delivered {ID} from mica to macs: {macs.microbox.inbox / ID}")]
-
-    def test_a_hold_is_logged_once_at_warning_and_its_withdrawal_at_debug(self, caplog: pytest.LogCaptureFixture, mover: Mover, spaces: Spaces) -> None:
-        mica   = spaces.new("mica", "mica")
-        sent   = mica.post(ID, envelope_text("mica", "isos"))
-        mover.load([mica.root])
-        caplog.clear()
-
-        mover.scan()
-        mover.scan()
-        sent.unlink()
-        mover.scan()
-
-        assert self.lines(caplog) == [
-            ("WARNING", "scanner", f"held {ID} (unknown-address) in {mica.microbox.outbox}: no microbox has the address 'isos'"),
-            ("DEBUG",   "scanner", f"withdrawn: {sent} is gone or its microbox is not usable"),
-        ]
-
-    def test_a_microbox_that_is_not_usable_is_logged_when_the_report_changes(self, caplog: pytest.LogCaptureFixture, mover: Mover, spaces: Spaces) -> None:
-        bare = spaces.new("bare")
-        mover.load([bare.root])
-        mover.scan()
-
-        [warning] = [line for line in self.lines(caplog) if line[0] == "WARNING"]
-        assert warning[1] == "scanner" and warning[2].startswith(f"microbox {bare.root} is bad-config: ")
-
-    def test_a_pass_logs_its_start_the_boxes_covered_and_its_stop(self, caplog: pytest.LogCaptureFixture, recorder: Recorder, spaces: Spaces, home: Path) -> None:
-        spaces.new("mica", "mica")
-        runner = Runner(recorder, 0.01, spaces.directory, SettingsSource((home / "none.toml",)))
-
-        runner.run_once()
-
-        assert [(level, target) for level, target, _ in self.lines(caplog) if target == "runner"] == [("INFO", "runner")] * 3
-        assert [text for _, target, text in self.lines(caplog) if target == "runner"][1:] == ["covering 1 microboxes", "mover stopped"]
-
-    def test_a_bad_request_and_a_failed_restart_are_logged(self, caplog: pytest.LogCaptureFixture, recorder: Recorder, spaces: Spaces, home: Path) -> None:
-        settings = home / "macrospace.toml"
-        runner   = Runner(recorder, 60, spaces.directory, SettingsSource((settings,)))
-        caplog.clear()
-
-        runner._handle(b"nope")
-        settings.write_text('format = "fx-macrospace-config"\nversion = 2\nexclude = 7\n', encoding="utf-8")
-        runner._handle(Restart().to_line().encode())
-        runner._finish()
-
-        assert [(level, text.split(":")[0]) for level, _, text in self.lines(caplog)] == [
-            ("WARNING", "a request was refused"),
-            ("ERROR",   "restart failed, stopping"),
-            ("INFO",    "mover stopped after a failed restart"),
-        ]
-
-
-class TestRunLog:
-    def test_the_mover_logs_to_stderr_and_to_its_file(self, spaces: Spaces, home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        spaces.new("mica", "mica")
-
-        assert main(["run", "--root", str(spaces.directory), "-n", "0.01", "--once", "--log-level", "debug"]) == 0
-
-        err    = capsys.readouterr().err
-        folder = home / ".local" / "state" / "fx-agents" / "logs" / "fx-macromail"
-        [name] = files(folder)
-        assert (folder / name).read_text(encoding="utf-8") == err
-        assert " info pid " in err and "runner: covering 1 microboxes\n" in err
-
-    def test_the_default_level_is_info(self, spaces: Spaces, capsys: pytest.CaptureFixture[str]) -> None:
-        mica = spaces.new("mica", "mica")
-        mica.post(ID, envelope_text("mica", "isos"))
-        spaces.new("macs", "macs").post(ID, envelope_text("macs", "mica"))
-
-        main(["run", "--root", str(spaces.directory), "-n", "0.01", "--once"])
-
-        err = capsys.readouterr().err
-        assert " info pid " in err and " warning pid " in err and " debug pid " not in err
-
-    def test_an_unknown_level_is_refused_by_name(self, spaces: Spaces, capsys: pytest.CaptureFixture[str]) -> None:
-        with pytest.raises(SystemExit) as caught:
-            main(["run", "--root", str(spaces.directory), "--log-level", "loud"])
-
-        assert caught.value.code == 2
-        assert "invalid choice: 'loud'" in capsys.readouterr().err
-
-    def test_settings_that_cannot_be_used_are_logged_as_an_error(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        settings = make_macrospace(tmp_path)
-        settings.chmod(0)
-
-        try:
-            assert main(["run", "-r", str(tmp_path), "--once"]) == 1
-
-        finally:
-            settings.chmod(0o600)
-
-        assert " error pid " in capsys.readouterr().err

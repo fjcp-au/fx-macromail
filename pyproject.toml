@@ -1,7 +1,7 @@
 [project]
 name            = 'fx-macromail'
 dynamic         = ['version']
-description     = "The mover for macromail: delivers messages between the microspaces of a macrospace"
+description     = "Mail between agents on one computer, through a shared post office"
 requires-python = '==3.14.3'
 
 dependencies = []

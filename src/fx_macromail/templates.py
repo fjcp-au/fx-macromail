@@ -1,5 +1,5 @@
 """
-The files shipped with the package, under `shipped/`, laid out as they are copied into place: the defaults live there, not in code.
+The files shipped with the package, under `shipped/`, such as the post office's `config.toml`: every setting lives there, not in code.
 """
 
 import re
@@ -29,11 +29,3 @@ def render(template: str, **values: str) -> str:
         return values[name]
 
     return PLACEHOLDER.sub(value, template)
-
-
-def patterns(text: str) -> list[str]:
-    """
-    The lines of a gitignore-style file that are not blank or comments.
-    """
-
-    return [line for line in text.splitlines() if line.strip() and not line.startswith("#")]

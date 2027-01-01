@@ -1,6 +1,6 @@
 import pytest
 
-from fx_macromail.templates import TemplateError, patterns, render, shipped
+from fx_macromail.templates import TemplateError, render, shipped
 
 
 def test_render_fills_every_placeholder() -> None:
@@ -17,9 +17,4 @@ def test_render_leaves_single_braces_alone() -> None:
 
 
 def test_shipped_files_are_readable() -> None:
-    assert "exclude" in shipped("config.toml")
-    assert "{{address}}" in shipped("microspace", "mail.toml")
-
-
-def test_patterns_skip_blanks_and_comments() -> None:
-    assert patterns("# a comment\n\n.lock\n  \n.*.part\n") == [".lock", ".*.part"]
+    assert 'format  = "fx-macromail-postoffice"' in shipped("config.toml")
