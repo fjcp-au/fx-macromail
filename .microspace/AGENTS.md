@@ -11,7 +11,7 @@
 
 - Run Python only through `uv run` (`uv run pytest -p no:cacheprovider`, `uv run ruff check src tests`, `uv run mypy src tests`)
 - The tests are hermetic (`tests/conftest.py` patches `routing.ask_mica`) and gated at 100% coverage
-- The version comes from the git tag (setuptools-scm); release chain: `git-tag`, `git-push`, `uv run poe release-assets X.Y.Z`, `publish-release`, `install-release`
+- The version comes from the git tag (hatchling with hatch-vcs); release chain: `git-tag`, `git-push`, `uv run poe release-assets X.Y.Z`, `publish-release`, `install-release`
 - Fresh-install design: the program reads only the current format of its data and never migrates; `--check-data` finds what it can't read, and the installer archives it
 - Conversations come only from `fx-microharness --list-convos --json`
 

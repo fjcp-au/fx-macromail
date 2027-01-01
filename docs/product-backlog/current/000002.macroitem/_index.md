@@ -17,3 +17,4 @@ Felix, 2027-01-02 00:33: rewrite `docs/technical-design.md` for standalone fx-ma
 ## Plan
 
 - 2027-01-02 00:41:59+11:00: technical design rewritten for standalone fx-macromail; waiting for its review
+- 2027-01-02 00:48:46+11:00: technical design reviewed and fixed; human review not needed (Felix)

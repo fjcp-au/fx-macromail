@@ -1,6 +1,8 @@
 # fx-macromail functional design
 
-What fx-macromail does, as seen by whoever sends and reads mail with it. How it does it is in the [technical design](technical-design.md).
+What fx-macromail does, as seen by whoever sends and reads mail with it.
+
+- **How it does it** is in the [technical design](technical-design.md)
 
 - **Status:** the target design for standalone fx-macromail (backlog macroitem 000001)
 - **The code** still follows the previous design, as it stood at commit `2040f6e`, until the implementation macroitems land
@@ -72,12 +74,14 @@ What fx-macromail does, as seen by whoever sends and reads mail with it. How it 
 ## Addresses
 
 - **Free text, first come, first served:** whoever registers a name first has it
-- **The convention** is `macrospace/microspace/agent`, e.g. `fx-agents/fx-isoscope/tech-lead`; macromail doesn't check it
+- **The convention** is `macrospace/microspace/agent`, e.g. `fx-agents/fx-isoscope/tech-lead`
+- **macromail doesn't check the convention**
 - **Each part,** between `/`s, is lowercase letters, digits and `-`, starting with a letter or digit
 - **Lowercase only,** so two names can't differ only in case on a case-insensitive disk
 - **`inbox`, `sent` and `archive`** can't be a part
 - **`macromail addresses [--match PATTERN]`** lists every registered address, one a line, sorted, with its owner's presence
-- **`--match`** takes a shell-style pattern (`*`, `?`, `[...]`), e.g. `--match 'fx-agents/*'`; `*` matches across `/` too
+- **`--match`** takes a shell-style pattern (`*`, `?`, `[...]`), e.g. `--match 'fx-agents/*'`
+  - `*` matches across `/` too
 
 
 ## Identity
@@ -87,7 +91,7 @@ What fx-macromail does, as seen by whoever sends and reads mail with it. How it 
   - refused when the name is not a valid address, the name is taken, or the identity file already exists or can't be written
   - it checks the identity file first, then claims the mailbox, so a failed register doesn't leave a name taken with no identity to use it
   - when two register one name at once, exactly one wins
-- **A name registered by mistake** stays taken: a person removes its mailbox folder by hand
+- **A name registered by mistake** stays taken: a person moves its mailbox folder out of `mailboxes/` by hand
 - **The identity file** is a small TOML file: its format and version, `address`, and optionally `post-office` (written when `--post-office` was given)
 - **Every other command finds its identity** in `--identity FILE`, or else the first `.macromail` found walking up from the current folder, as git finds `.git`
 - **With no identity file,** `init`, `addresses`, `presence`, `traffic` and `doctor` still work; the other commands refuse, naming `register`
@@ -182,7 +186,7 @@ Message text...
   - it takes the same options as `send`
   - ID is looked for in your inbox, then archive, then `sent/`
 - **Who it goes to:** the original's sender; or its recipient when you sent it (a follow-up); or `--to ADDRESS`
-- **A reply to a copy** goes to the original's sender (see [Copies](#copies))
+- **A reply to a copy:** see [Copies](#copies)
 - **The envelope gains** `in-reply-to: ID` and `thread-length` (the original's, or 1, plus 1)
 - **A thread stops at `thread-limit` messages:** a reply that would make it longer is refused, with a note to ask a person
   - so two agents can't go back and forth forever
@@ -196,7 +200,7 @@ Message text...
 - **Every copy, and the message,** carries `cc:`
 - **Each address is copied once,** and never the sender or the recipient
 - **A reply to a copy** goes to the original's sender
-- **Only the message's id is printed;** stderr says `note: copied to a, b`
+- **Only the message's id is printed:** stderr says `note: copied to a, b`
 
 
 ## Reading your mail
@@ -224,7 +228,8 @@ Message text...
 - **`macromail alias ALIAS`** registers ALIAS as another name for your own address
   - refused when ALIAS is taken or not a valid address
   - a later `register` of ALIAS is refused, as for any taken name
-- **Retiring an old name for a new one:** a person removes the old mailbox folder, then the new owner runs `alias OLD`
+- **Retiring an old name for a new one:** a person moves the old mailbox folder out of `mailboxes/`, keeping its mail, then the new owner runs `alias OLD`
+  - only an address with no mailboxes under it can be retired this way
 - **An alias is resolved once:** it can't name another alias
 - **`addresses` lists aliases** with the address each stands for
 
@@ -336,6 +341,8 @@ Message text...
   - each agent's identity file lives in its own agent package, which its tools can't write
   - the agent's sandbox can neither read nor write the post office, nor its own identity file
   - safe scripts (which run outside the sandbox) wrap `macromail`: they pass the calling agent's identity file themselves, and never let the agent name another
+  - the wrappers never pass on a path the agent chose, nor `--post-office` or `--identity`
+  - content goes in on stdin, read by the wrapper from a file inside the agent's sandbox, and output comes back on stdout
   - so an agent can only send as itself, and only read its own mail
 - **Waking:** FXMacroscope runs `watch` as a background task for the whole app
   - its COMMAND asks FXMacroscope to nudge the owner with "check your mail" at the message's priority, never with the message's text

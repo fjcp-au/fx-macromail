@@ -1,14 +1,18 @@
 # fx-macromail technical design
 
-How standalone fx-macromail works inside. What it does is in the [functional design](functional-design.md).
+How standalone fx-macromail works inside.
 
-- **Status:** the target design (backlog macroitem 000002); the code still follows the previous design, as it stood at commit `2040f6e`, until the implementation macroitems land
+- **What it does** is in the [functional design](functional-design.md); this document links to it rather than repeating it
+- **Status:** the target design (backlog macroitem 000002)
+- **The code** still follows the previous design, as it stood at commit `2040f6e`, until the implementation macroitems land
 
 
 ## Language and dependencies
 
-- **Python 3.14, standard library only** (`tomllib`, `pathlib`, `os`, `fcntl`, `fnmatch`, `secrets`, `shlex`, `subprocess`, `signal`): no third-party runtime dependencies
-- **No file system events:** `watch` polls, since the standard library has no watcher; listing a few hundred inboxes once a second costs almost nothing
+- **Python 3.14, standard library only** (`tomllib`, `pathlib`, `os`, `fcntl`, `fnmatch`, `secrets`, `shlex`, `subprocess`, `signal`)
+- **No third-party runtime dependencies**
+- **No file system events:** `watch` polls, since the standard library has no watcher
+  - listing a few hundred inboxes once a second costs almost nothing
 - **Built with hatchling and hatch-vcs:** the version comes from the git tag, written to `src/fx_macromail/_version.py` (git-ignored)
 
 
@@ -34,12 +38,14 @@ How standalone fx-macromail works inside. What it does is in the [functional des
 | `templates.py`  | reading shipped files and filling placeholders                                                                                               | kept                                        |
 | `shipped/`      | `config.toml` (the post office's settings), `skill/SKILL.md`                                                                                 | rewritten                                   |
 
-- **Removed:** `settings.py`, `macrospace.py`, `discovery.py`, `microbox.py`, `box.py`, `routing.py`, `deliverer.py`, `scanner.py`, `runner.py`, `protocol.py`, `confined.py`, `tomltext.py`, `addresses.py`; `docs/protocol-fixtures.jsonl` and `examples/`, which are in the old format
+- **Removed:** `settings.py`, `macrospace.py`, `discovery.py`, `microbox.py`, `box.py`, `routing.py`, `deliverer.py`, `scanner.py`, `runner.py`, `protocol.py`, `confined.py`, `tomltext.py`, `addresses.py`
+- **Also removed:** `docs/protocol-fixtures.jsonl` and `examples/`, which are in the old format
 
 
 ## Files on disk
 
-- **Every file macromail owns opens with `format` and `version`;** any other format or version is refused, and `--check-data` lists it
+- **Every file macromail owns opens with `format` and `version`**
+- **Any other format or version is refused,** and `--check-data` lists it
 
 | File                     | `format`                  | Other keys                                                                        |
 | ------------------------ | ------------------------- | --------------------------------------------------------------------------------- |
@@ -49,51 +55,80 @@ How standalone fx-macromail works inside. What it does is in the [functional des
 | the identity file        | `fx-macromail-identity`   | `address`, `post-office` (optional, an absolute path)                             |
 
 - **All are version 1**
-- **The settings are all required:** `config.load()` raises a `ConfigError` naming the missing key and the file; the code has no defaults
-- **`init` loads the shipped `config.toml`** through the same `config.load()`, before the post office exists
-- **A file is written** with `files.link_new()` when it must not exist yet (`mailbox.toml`, the identity file, messages), and with `files.replace_whole()` when it replaces an old one (`presence.toml`, a message marked kept): a dot-named part file, `fsync`ed, then linked or renamed into place
+- **The settings are all required:** `config.load()` raises a `ConfigError` naming the missing key and the file
+- **The code has no defaults:** `init` loads the shipped `config.toml` through the same `config.load()`, before the post office exists
+- **`files.link_new()`** writes a file that must not exist yet: `mailbox.toml`, the identity file, messages
+- **`files.replace_whole()`** writes one that replaces an old one: `presence.toml`, a message marked kept
+- **Both** write a dot-named part file, `fsync` it, then link or rename it into place
 
 
-## Finding the post office
+## The post office
 
-- **In order:** `--post-office DIR`; else the identity file's `post-office`; else `$XDG_DATA_HOME/fx-macromail/postoffice`, with `~/.local/share` when `XDG_DATA_HOME` is unset or not absolute
-- **A post office** is a folder holding `config.toml` of the right format and `mailboxes/`; anything else is a `PostOfficeError` naming `init`
-- **`init`** makes the folder and `mailboxes/`, then links the shipped `config.toml` in with `link_new()`; an existing post office is left as it is, with a note
+- **Which one:** the order is in the functional design's [The post office](functional-design.md#the-post-office)
+  - an `XDG_DATA_HOME` that is not absolute counts as unset
+- **A post office** is a folder holding `config.toml` of the right format and `mailboxes/`
+  - anything else is a `PostOfficeError` naming `init`
+- **`init` on a new folder** makes it and `mailboxes/`, then links the shipped `config.toml` in with `link_new()`
+- **`init` on an existing post office** adds each setting the shipped `config.toml` has and the post office's lacks
+  - it appends the shipped line, as text, since the standard library can't write TOML
+  - it reports each on stderr and changes nothing else
+  - so the installer only ever runs `init`, for a new install or an upgrade
+- **`watch.lock`** in the post office is held by the running `watch` (see [Watching](#watching))
 
 
 ## Addresses and mailboxes
 
-- **`address.validate()`:** parts split on `/`, each matching `[a-z0-9][a-z0-9-]*`, none of them `inbox`, `sent` or `archive`, no empty part
-- **`address.folder(postoffice, address)`** is `mailboxes/` joined with the parts; a valid address has no `.`, so it can't leave `mailboxes/`
-- **Registering is claiming `mailbox.toml`:**
-  1. refuse if the identity file already exists, or its folder can't be written (`os.access`)
-  2. make the mailbox's folders with `os.makedirs(exist_ok=True)`: a folder that already exists only as the parent of other mailboxes is fine
-  3. link `mailbox.toml` in with `link_new()`; if the name is taken, it fails with `FileExistsError`, reported as "taken", so two agents registering one name at once can't both win
-  4. make `inbox/`, `sent/` and `archive/`
-  5. write the identity file with `link_new()`
-- **An alias** is a `mailbox.toml` with `alias-of` and no mail folders, claimed as above
-  - `alias-of` is always the caller's own address, which is registered and not an alias
-- **The mailbox walk** (`PostOffice.mailboxes()`): `os.walk` over `mailboxes/`, not following links, yielding each folder holding `mailbox.toml`; `inbox`, `sent` and `archive` folders are not entered
+- **`address.validate()`:** parts split on `/`, each matching `[a-z0-9][a-z0-9-]*`
+  - no part is `inbox`, `sent` or `archive`, and none is empty
+- **`address.folder(postoffice, address)`** is `mailboxes/` joined with the parts
+  - a valid address has no `.`, so it can't leave `mailboxes/`
+- **Registering** makes the mailbox first and claims it last, so a half-made mailbox is never registered:
+  1. refuse if the identity file already exists (and, as an early, friendlier error, if `os.access` says its folder can't be written)
+  2. make the mailbox's folder and its `inbox/`, `sent/` and `archive/` with `os.makedirs(exist_ok=True)`
+     - a folder that already exists, as the parent of other mailboxes or from a failed register, is fine
+  3. claim the name: link `mailbox.toml` in with `link_new()`
+     - if the name is taken, it fails with `FileExistsError`, reported as "taken"
+     - so when two register one name at once, exactly one wins
+  4. write the identity file with `link_new()`
+     - if that fails, unlink the `mailbox.toml` just claimed, so the name is free again
+     - the folders stay, with any mail that reached them
+- **An alias** has its own steps:
+  1. load the caller's identity: `alias-of` is always the caller's own address, registered and not an alias
+  2. validate ALIAS and make its folder with `os.makedirs(exist_ok=True)`
+  3. claim it: link a `mailbox.toml` with `alias-of` in with `link_new()`
+  - an alias has no mail folders and no identity file
+- **The mailbox walk** (`PostOffice.mailboxes()`): `os.walk` over `mailboxes/`, not following links
+  - it yields a `Mailbox` for each folder holding `mailbox.toml`, marked when it is an alias
+  - it doesn't enter `inbox`, `sent` or `archive` folders
+  - `watch`, `check`, `traffic` and `doctor`'s folder checks skip aliases
 - **Matching:** `fnmatch.fnmatchcase(address, pattern)`, whose `*` also matches `/`
-- **Links:** a mailbox folder or mail folder that is a symbolic link is refused (`os.lstat`), and `doctor` reports it; agents can't write the post office, so this guards against accidents, not attacks
+- **Links:** a mailbox folder or mail folder that is a symbolic link is refused (`os.lstat`), and `doctor` reports it
+  - agents can't write the post office, so this guards against accidents, not attacks
 
 
 ## Identity
 
-- **`identity.find(start)`** walks up from `start` to `/`, returning the first `.macromail` that is a regular file; `--identity FILE` skips the walk
-- **The identity names an address;** the mail commands check it is registered and not an alias before acting
+- **`identity.find(start)`** walks up from `start` to `/`, returning the first `.macromail` that is a regular file
+- **`--identity FILE`** skips the walk
+- **The mail commands check** that the identity's address is registered and not an alias before acting
 
 
 ## Messages
 
-- **The id:** `time.strftime("%Y%m%dT%H%M%SZ")` in UTC, `-`, and `secrets.token_hex(2)`; name order is time order, to the second
+- **One `datetime.now(UTC)`** makes both the id's time and `created`, so they always agree
+- **The id:** that time as `%Y%m%dT%H%M%SZ`, `-`, and `secrets.token_hex(2)`
+- **Name order is time order, to the second:** messages sent in the same second sort in no set order, which is accepted
 - **A message and its copies share one id,** each in its own mailbox, so `traffic` counts it once
 - **Choosing the id:** one free in every target inbox and archive and in the sender's `sent/`
   - a race that takes it in the recipient's inbox, before anything is written, makes `send` choose again
   - one that takes it later fails only that delivery, reported as not made
-- **The envelope:** `message_text()` writes `from`, `to`, `created`, then `priority` (when not normal), `no-reply-needed`, `cc`, `copy-of`, `in-reply-to`, `thread-length` and the `--header` keys, each only when it applies, aligned at the longest key; then the content, ending in a newline
-- **`--header KEY=VALUE`:** KEY must be lowercase letters, digits and `-`, and not a key macromail writes
-- **`Envelope`** reads `priority` (anything but `critical` or `urgent` is normal), `no-reply-needed`, `kept`, `cc`, `copy-of`, `in-reply-to`, `thread-length` and the subject; the old keys (`urgent`, `low`, `auto`, the conversation and agent keys) are plain extra keys now
+- **The envelope:** `message_text()` writes the keys in a fixed order, each only when it applies, aligned at the longest key
+  - the order: `from`, `to`, `created`, `priority` (when not normal), `no-reply-needed`, `cc`, `copy-of`, `in-reply-to`, `thread-length`, then the `--header` keys
+  - then the content, ending in a newline
+- **`--header`:** its rules are in the functional design's [Messages](functional-design.md#messages)
+- **`Envelope`** reads `priority`, `no-reply-needed`, `kept`, `cc`, `copy-of`, `in-reply-to`, `thread-length` and the subject
+  - a `priority` other than `critical` or `urgent` is normal
+  - the old keys (`urgent`, `low`, `auto`, the conversation and agent keys) are plain extra keys now
 
 
 ## Sending
@@ -105,51 +140,90 @@ How standalone fx-macromail works inside. What it does is in the [functional des
 5. `link_new()` into the recipient's inbox, then each copy into its inbox, then the message into the sender's `sent/`
 6. read the recipient's presence and print the note when it applies
 
-- **A failure part-way** leaves what was written, still writes `sent/`, names on stderr what was delivered and what wasn't, and exits 1
 - **The content** is read from `--input FILE`, or stdin when it is absent or `-`, for `send` and `reply` alike
-- **`reply`** finds the original in the inbox, then the archive, then `sent/`, works out the recipient and the thread length, refuses past `thread-limit`, checks a `--input` file's mtime against the original's `created` unless `--force`, then sends as above
+- **If the first write fails** (the recipient's inbox): nothing is delivered, nothing goes in `sent/`, and `send` exits 1
+- **If a later write fails:** what was written stays, `sent/` is still written, stderr names what was delivered and what wasn't, and `send` exits 1
+- **`reply`:**
+  1. finds the original in the inbox, then the archive, then `sent/`
+  2. works out the recipient and the thread length
+  3. refuses past `thread-limit`
+  4. unless `--force`, refuses an `--input` file whose mtime is before the original's `created`
+  5. sends as above
 
 
 ## Reading and filing
 
-- **`check`** lists the inbox with `files.is_message()`, sorted by name, reads each envelope, and puts `no-reply-needed` messages last; critical and urgent ones are noted on stderr; an unreadable envelope is listed with the others
+- **`check`** lists the inbox with `files.is_message()`, sorted by name, and reads each envelope
+  - it puts `no-reply-needed` messages last
+  - it notes critical and urgent ones on stderr
+  - an unreadable envelope is listed with the others
 - **`read`** looks in the inbox, then the archive, then `sent/`, and prints the file as UTF-8
 - **`keep` and `archive`** hold an exclusive `flock` on the inbox folder while they work, so neither recreates a message the other moved
-  - **`keep`** rewrites the message with `kept: true` through `replace_whole()`
-  - **`archive`** links `inbox/ID` into `archive/` and then unlinks the inbox copy; an archive file already there that is identical, or differs only by `kept`, just drops the inbox copy; a different one gets the inbox copy linked as `ID.clash-N.md`
+- **`keep`** rewrites the message with `kept: true` through `replace_whole()`
+- **`archive`** links `inbox/ID` into `archive/`, then unlinks the inbox copy
+  - an archive file already there that is identical, or differs only by `kept`, just drops the inbox copy
+  - a different one gets the inbox copy linked as `ID.clash-N.md`
 
 
 ## Presence
 
-- **`presence set`** takes `--until` as a date-time with offset, or a duration (`90s`, `5m`, `2h`) from now; a `since` is kept from the old file when the state is the same, else now
-- **`Presence.known(now)`** is false once `now` is past `until`; readers then show the last state and `until`
+- **`presence set`** parses `--until` as described in the functional design's [Times](functional-design.md#times)
+- **`since`** is kept from the old file when the state is the same, else now
+- **`Presence.known(now)`** is false once `now` is past `until`
+  - readers then show the last state and `until`
 - **An unreadable presence file** is treated as no presence, and `doctor` reports it
 
 
 ## Watching
 
-- **`Watcher`** runs until SIGTERM or SIGINT; every `watch-interval` seconds it walks the mailboxes and lists each inbox
-- **New means not seen:** it keeps, per mailbox, the ids seen in the last pass; an id present now and not then is new; its first pass sees nothing, so every message already waiting is new, except those marked `kept`, which the first pass skips
-- **The command:** `shlex.split(COMMAND)` plus the address, the id, the priority and the message's path, run with `subprocess.run(timeout=watch-timeout)`, one at a time, oldest first
-  - a command that fails or times out is logged at warning; the message isn't retried, since the agent will find it at its next check
+- **One watcher per post office:** `watch` holds an exclusive `flock` on `watch.lock` in the post office
+  - a second one exits 1, saying another is running
+- **`Watcher`** runs until SIGTERM or SIGINT
+- **Every `watch-interval` seconds** it walks the mailboxes and lists each inbox with `files.is_message()`, so part files are never new
+- **New means not seen:** it keeps, per mailbox, the ids seen in the last pass
+  - an id present now and not then is new
+  - its first pass sees nothing, so every message already waiting is new, except those marked `kept`
+- **The command:** `shlex.split(COMMAND)` plus the address, the id, the priority and the message's path
+  - run with `subprocess.run(timeout=watch-timeout)`, one at a time
+  - within a pass, critical messages first, then urgent, then normal, oldest first within each
+  - a message whose envelope can't be read is run as normal, and logged
+- **A command that fails or times out** is logged at warning
+  - the message isn't retried, since the agent will find it at its next check
 - **A mailbox registered while it runs** is found at the next pass; one that goes away is forgotten
 
 
 ## Logging
 
-- **`log.py` is kept,** with the same line format, file names and rotation, taking its days kept from `log-keep-days` (fx-microprotocol's `docs/logging.md`); the fixture copy in `tests/fixtures/log/` stays byte-identical to fx-microprotocol's
-- **The folder** is `logs/` under `$XDG_STATE_HOME/fx-macromail/` (else `~/.local/state/fx-macromail/`)
-- **Every command logs,** since under MICA they run through safe scripts outside the sandbox; the line's agent field is the caller's address; a write that fails is dropped, never an error
-- **The deadline:** every command but `watch`, with stdin not a terminal, arms a timer of `deadline` seconds; on expiry it appends every thread's stack to `deadline.log` and exits 1, as today
+- **`log.py` is kept,** with the same line format, file names and rotation (fx-microprotocol's `docs/logging.md`)
+  - it takes its days kept from `log-keep-days`
+  - the fixture copy in `tests/fixtures/log/` stays byte-identical to fx-microprotocol's
+- **The folder:** in the functional design's [Logs](functional-design.md#logs)
+- **Every command logs,** since under MICA they run through safe scripts outside the sandbox
+  - the line's agent field is the caller's address, or `-` for a command with no identity
+  - a write that fails is dropped, never an error
+- **The deadline:** every command but `watch`, with stdin not a terminal, arms a timer of `deadline` seconds
+  - on expiry it appends every thread's stack to `deadline.log` and exits 1, as today
 
 
 ## Data checks
 
-- **`--check-data`** reads the post office's `config.toml`, every `mailbox.toml` and `presence.toml`, the identity file in use, and every message's envelope, printing a JSON line for each it can't read
-- **The startup check** of every other command covers only the settings, the caller's identity file and mailbox registration, and its inbox, so a `check` stays cheap; the archives are left to `--check-data`
+- **`--check-data`** reads the post office's `config.toml`, every `mailbox.toml` and `presence.toml`, the identity file in use, and every message's envelope
+  - it prints a JSON line for each it can't read
+- **The startup check** of every other command covers only the settings, the caller's identity file and mailbox registration, and its inbox
+  - so a `check` stays cheap; the archives are left to `--check-data`
+
+
+## Changing over
+
+- **The new version drops the mover and its feed,** which FXMacroscope and every agent's current `fx-macromail` use
+- **So the order is:**
+  1. FXMacroscope's watcher task and the MICA safe scripts are ready first (000001's "Needs other repos")
+  2. then this release, the installer's `init`, and the archiving of the old `.microspace/mail/` folders, all in one install
 
 
 ## Tests
 
-- **Hermetic:** each test gets its own post office under a temporary folder, through `--post-office`, and its own identity files; `XDG_DATA_HOME` and `XDG_STATE_HOME` point at temporary folders too
-- **Gated at 100% coverage,** as today; the harness patch in `tests/conftest.py` (`routing.ask_mica`) goes with `routing.py`
+- **Hermetic:** each test gets its own post office under a temporary folder, through `--post-office`, and its own identity files
+  - `XDG_DATA_HOME` and `XDG_STATE_HOME` point at temporary folders too
+- **Gated at 100% coverage,** as today
+- **The harness patch** in `tests/conftest.py` (`routing.ask_mica`) goes with `routing.py`
