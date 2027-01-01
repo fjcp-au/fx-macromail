@@ -297,7 +297,8 @@ Message text...
   - each alias points to a registered address that is not an alias itself
   - no folder in `mailboxes/` is a stray: neither a mailbox nor on the way to one, and no part is reserved
   - no folder in `mailboxes/` is a symbolic link, nor any `mailbox.toml`
-  - each presence file is in the current format (an error, since the mail commands refuse to start on one that isn't); one that can't be opened is a warning
+  - each presence file is in the current format (an error, since the mail commands refuse to start on one that isn't)
+  - each presence file can be opened (a warning, since the command itself deals with it)
   - every message's envelope can be read
   - leftover part files from an interrupted write
   - the identity file in use, if any, names a registered address

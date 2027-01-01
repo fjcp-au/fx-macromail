@@ -210,12 +210,16 @@ How standalone fx-macromail works inside.
   - the fixture copy in `tests/fixtures/log/` stays byte-identical to fx-microprotocol's
 - **The folder:** in the functional design's [Logs](functional-design.md#logs)
 - **Every command logs,** since under MICA they run through safe scripts outside the sandbox
-  - the line's agent field is the caller's address; a command with no identity (`init`, `register`) leaves the field out, as the shared format does
+  - the line's agent field is the caller's address
+  - a command with no identity (`init`, `register`) leaves the field out, as the shared format does
   - a write that fails is dropped, never an error
 - **The deadline:** every command but `watch`, with stdin not a terminal, arms a timer of `deadline` seconds
-  - on expiry it appends every thread's stack to `deadline.log` in the log folder and exits 1; if that can't be opened, the stacks go to stderr
+  - on expiry it appends every thread's stack to `deadline.log` in the log folder and exits 1
+  - if that can't be opened, the stacks go to stderr
   - a failure to record still exits 1
-- **Whose settings:** `init`, `doctor` and `--check-data` take the log and deadline settings from the shipped `config.toml`, since the post office's may not exist or be readable; every other command takes the post office's
+- **Whose settings:** `init`, `doctor` and `--check-data` take the log and deadline settings from the shipped `config.toml`
+  - the post office's may not exist, or may be what is being checked
+  - every other command takes the post office's
 
 
 ## Traffic
@@ -236,7 +240,8 @@ How standalone fx-macromail works inside.
 - **Each check carries on** past what it finds, so one run reports everything; nothing is created or changed
 - **Strays:** an `os.walk` over `mailboxes/`, entering only mailboxes and the folders on the way to one
   - any other folder is a stray, and so is a reserved name outside a mailbox
-  - a symbolic link is reported and not entered; so is a folder whose `mailbox.toml` is one
+  - a symbolic link is reported and not entered
+  - so is a folder whose `mailbox.toml` is a symbolic link
 - **Part files:** dot-named `.part` files in the post office's root, each mailbox folder and each mail folder
 - **What the start-up check refuses is an error:** an unreadable message, and a presence file in another format
 - **A presence file that can't be opened** is a warning, since the start-up check leaves it to the command

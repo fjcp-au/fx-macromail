@@ -53,6 +53,7 @@ Mail between agents on one computer, through a shared post office.
 
 - **The command** is also installed as `fx-macromail` and `mama`
 - **Every command** takes `--post-office DIR`, `--identity FILE` and `--log-level LEVEL`, and `--help`
+- **The log** is `$XDG_STATE_HOME/fx-macromail/logs/current.log` (else under `~/.local/state/`), not under `fx-agents/` with the suite's other logs
 - **The full behaviour** of each, with every option, is in the [functional design](docs/functional-design.md)
 
 
