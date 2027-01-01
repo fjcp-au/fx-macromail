@@ -1,5 +1,6 @@
 """
-The macromail command line: `init` a post office, `register` an address, `whoami`, `alias` and `addresses`; the mail commands join it item by item.
+The macromail command line: `init` a post office, `register` an address, `whoami`, `alias` and `addresses`;
+`send` and `reply`, and `check`, `read`, `keep` and `archive` your inbox.
 """
 
 import sys
@@ -13,14 +14,17 @@ from typing          import Any
 from ._version   import __version__
 from .address    import AddressError, matches
 from .config     import ConfigError, Settings
+from .envelope   import Priority
 from .identity   import IDENTITY_NAME, Identity
 from .log        import LEVELS, init as init_log, parse_level
+from .mail       import Listed, Mail, MailError, Options, Sent, parse_header
 from .mailbox    import MailboxError, alias, register
 from .postoffice import CONFIG, PostOffice, PostOfficeError
 from .templates  import shipped
 
 
 PROG       = "macromail"
+STDIO      = "-"
 EXIT_OK    = 0
 EXIT_FAIL  = 1
 EXIT_USAGE = 2
@@ -52,7 +56,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return run(args)
 
-    except (CommandError, ConfigError, PostOfficeError, MailboxError, AddressError, OSError) as error:
+    except (CommandError, ConfigError, PostOfficeError, MailboxError, MailError, AddressError, OSError, UnicodeDecodeError) as error:
         print(f"ERROR: {PROG}: {error}", file=sys.stderr)
         return EXIT_FAIL
 
@@ -67,6 +71,12 @@ def run(args: Namespace) -> int:
         case "whoami":    return _whoami(context, args)
         case "alias":     return _alias(context, args)
         case "addresses": return _addresses(context, args)
+        case "send":      return _send(context, args)
+        case "reply":     return _reply(context, args)
+        case "check":     return _check(context, args)
+        case "read":      return _read(context, args)
+        case "keep":      return _keep(context, args)
+        case "archive":   return _archive(context, args)
 
     raise AssertionError(args.command)  # pragma: no cover
 
@@ -132,6 +142,105 @@ def _addresses(context: Context, args: Namespace) -> int:
     return EXIT_OK
 
 
+def _send(context: Context, args: Namespace) -> int:
+    return _report(_mail(context, args).send(args.to, _options(args)))
+
+
+def _reply(context: Context, args: Namespace) -> int:
+    mail  = _mail(context, args)
+    input = None if args.input in (None, STDIO) else Path(args.input)
+    return _report(mail.reply(args.message, args.to, _options(args), input=input, force=args.force))
+
+
+def _check(context: Context, args: Namespace) -> int:
+    mail   = _mail(context, args)
+    listed = mail.check()
+
+    for item in listed:
+        if item.priority != Priority.NORMAL:
+            print(f"note: {item.id} is {item.priority}", file=sys.stderr)
+
+    needed = [item.id for item in listed if not item.needs_no_reply]
+    others = [f"  {item.id}" for item in listed if item.needs_no_reply]
+    lines  = needed + (["no reply needed:", *others] if others else [])
+    _write(args.output, "".join(f"{line}\n" for line in lines) if lines else f"no mail for {mail.mailbox.address}\n")
+    return EXIT_OK
+
+
+def _read(context: Context, args: Namespace) -> int:
+    mail = _mail(context, args)
+
+    if args.new:
+        listed = mail.check()
+        _write(args.output, "".join(_divided(item, mail.read(item.id)) for item in listed) if listed else "no new mail\n")
+
+    elif len(args.message) == 1:
+        _write(args.output, mail.read(args.message[0]))
+
+    else:
+        texts = [(id, mail.read(id)) for id in args.message]
+        _write(args.output, "".join(_divided(Listed(id, None), text) for id, text in texts))
+
+    return EXIT_OK
+
+
+def _keep(context: Context, args: Namespace) -> int:
+    _mail(context, args).keep(args.message)
+    return EXIT_OK
+
+
+def _archive(context: Context, args: Namespace) -> int:
+    for note in _mail(context, args).archive(args.message):
+        print(f"note: {note}", file=sys.stderr)
+
+    return EXIT_OK
+
+
+def _mail(context: Context, args: Namespace) -> Mail:
+    caller = context.caller
+    office = context.post_office
+    _start_log(args, office)
+    return Mail.from_mailbox(office.mailbox(caller.address), office.settings())
+
+
+def _options(args: Namespace) -> Options:
+    content = sys.stdin.read() if args.input in (None, STDIO) else Path(args.input).read_text(encoding="utf-8")
+    return Options(content, tuple(args.cc), Priority(args.priority), args.no_reply_needed, tuple(parse_header(header) for header in args.header))
+
+
+def _report(sent: Sent) -> int:
+    print(sent.id)
+
+    for note in sent.notes:
+        print(note, file=sys.stderr)
+
+    if sent.copies:
+        print(f"note: copied to {', '.join(sent.copies)}", file=sys.stderr)
+
+    if not sent.failed:
+        return EXIT_OK
+
+    print(f"ERROR: {PROG}: {sent.id} was delivered to {', '.join([sent.recipient, *sent.copies])}, but not made:", file=sys.stderr)
+
+    for failure in sent.failed:
+        print(f"  {failure}", file=sys.stderr)
+
+    return EXIT_FAIL
+
+
+def _divided(item: Listed, text: str) -> str:
+    marks = f" {item.marks}" if item.marks else ""
+    return f"===== {item.id}{marks} =====\n{text}{'' if text.endswith(chr(10)) else chr(10)}"
+
+
+def _write(output: str, text: str) -> None:
+    if output == STDIO:
+        sys.stdout.write(text)
+
+    else:
+        Path(output).write_text(text, encoding="utf-8")
+
+
 def _start_log(args: Namespace, office: PostOffice | None) -> None:
     """
     Logs at `--log-level`, else the post office's `log-level`; `init`, before there is one, at the shipped one's.
@@ -167,6 +276,35 @@ def argument_parser() -> ArgumentParser:
 
     addresses = commands.add_parser("addresses", parents=[common], help="list every registered address, sorted; an alias with the address it stands for")
     addresses.add_argument("--match", metavar="PATTERN", help="only the addresses this shell-style pattern matches (* matches across / too)")
+
+    send  = commands.add_parser("send",  parents=[common], help="send a message and print its id")
+    reply = commands.add_parser("reply", parents=[common], help="reply to a message and print the reply's id")
+    send.add_argument("--to",        "-t", required=True, metavar="ADDRESS", help="the recipient")
+    reply.add_argument("--message",  "-m", required=True, metavar="ID",      help="the message to reply to, in your inbox, archive or sent/")
+    reply.add_argument("--to",       "-t",                metavar="ADDRESS", help="the recipient, instead of the message's sender (or its recipient, when you sent it)")
+    reply.add_argument("--force",    "-F", action="store_true",             help="send an --input file even if it was last written before the message was sent")
+
+    for parser_ in (send, reply):
+        parser_.add_argument("--cc",              action="append", default=[], metavar="ADDRESS",   help="also send a copy to this address (repeatable)")
+        parser_.add_argument("--priority",  "-p", choices=list(Priority), default=Priority.NORMAL, help="critical, urgent or normal, the default for all routine mail")
+        parser_.add_argument("--no-reply-needed", action="store_true",                              help="say that the recipient needn't reply")
+        parser_.add_argument("--header",          action="append", default=[], metavar="KEY=VALUE", help="add a harness's own envelope key (repeatable)")
+        parser_.add_argument("--input",     "-i", metavar="FILE",                                   help="the content, from FILE, or - for stdin (default: stdin)")
+
+    check = commands.add_parser("check", parents=[common], help="list the ids in your inbox, oldest first; those that need no reply last")
+    read  = commands.add_parser("read",  parents=[common], help="print messages, envelope and all")
+    which = read.add_mutually_exclusive_group(required=True)
+    which.add_argument("--message", "-m", nargs="+", metavar="ID", help="the messages, from your inbox, archive or sent/")
+    which.add_argument("--new",     "-n", action="store_true",      help="every message check lists")
+
+    for parser_ in (check, read):
+        parser_.add_argument("--output", "-o", default=STDIO, metavar="FILE", help="write to FILE, or - for stdout (the default)")
+
+    keep    = commands.add_parser("keep",    parents=[common], help="mark inbox messages kept, so they aren't filed away at the end of a turn")
+    archive = commands.add_parser("archive", parents=[common], help="move messages from your inbox to your archive")
+
+    for parser_ in (keep, archive):
+        parser_.add_argument("--message", "-m", nargs="+", required=True, metavar="ID", help="the messages, with or without .md")
 
     return parser
 

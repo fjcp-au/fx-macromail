@@ -1,6 +1,9 @@
 """
-The command line: init, register, whoami, alias and addresses, end to end, with their output and exit codes.
+The command line, end to end: the post office and addresses, then the mail commands, with their output and exit codes.
 """
+
+import io
+import os
 
 from pathlib import Path
 
@@ -8,6 +11,7 @@ import pytest
 
 from fx_macromail.__main__  import main
 from fx_macromail.identity  import IDENTITY_NAME
+from fx_macromail.mailbox   import Mailbox
 from fx_macromail.templates import shipped
 
 
@@ -23,6 +27,27 @@ def registered(po: Path, tmp_path: Path) -> Path:
     (work := tmp_path / "work").mkdir()
     assert main(["register", "fx/me", "--post-office", str(po), "--identity", str(work / IDENTITY_NAME)]) == 0
     return work / IDENTITY_NAME
+
+
+@pytest.fixture
+def other(po: Path, tmp_path: Path) -> Path:
+    (work := tmp_path / "other").mkdir()
+    assert main(["register", "fx/you", "--post-office", str(po), "--identity", str(work / IDENTITY_NAME)]) == 0
+    return work / IDENTITY_NAME
+
+
+def as_(identity: Path, *args: str) -> int:
+    return main([*args, "--identity", str(identity)])
+
+
+def stdin(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+
+
+def sent_id(registered: Path, other: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, *args: str) -> str:
+    stdin(monkeypatch, "# Hi\n\nText.\n")
+    assert as_(registered, "send", "--to", "fx/you", *args) == 0
+    return capsys.readouterr().out.strip()
 
 
 class TestInit:
@@ -146,3 +171,157 @@ class TestOptions:
             main(["--version"])
 
         assert capsys.readouterr().out.startswith("macromail ")
+
+
+
+class TestSend:
+    def test_it_prints_the_id_and_notes_the_copies(self, registered: Path, other: Path, po: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        (third := tmp_path / "third").mkdir()
+        assert main(["register", "fx/them", "--post-office", str(po), "--identity", str(third / IDENTITY_NAME)]) == 0
+        capsys.readouterr()
+        stdin(monkeypatch, "hi")
+
+        assert as_(registered, "send", "-t", "fx/you", "--cc", "fx/them", "-p", "urgent", "--no-reply-needed", "--header", "reason=a test") == 0
+        out, err = capsys.readouterr()
+        assert "note: copied to fx/them" in err
+        text = (Mailbox(po / "mailboxes", "fx/you").inbox / f"{out.strip()}.md").read_text(encoding="utf-8")
+        assert "priority:        urgent" in text
+        assert "reason:          a test" in text
+
+    def test_it_reads_an_input_file(self, registered: Path, other: Path, po: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        (message := tmp_path / "message.md").write_text("from a file", encoding="utf-8")
+
+        assert as_(registered, "send", "--to", "fx/you", "--input", str(message)) == 0
+        assert as_(other, "read", "-m", capsys.readouterr().out.strip()) == 0
+        assert capsys.readouterr().out.endswith("\nfrom a file\n")
+
+    def test_an_alias_is_noted(self, registered: Path, other: Path, po: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        assert as_(other, "alias", "fx/old") == 0
+        stdin(monkeypatch, "hi")
+
+        assert as_(registered, "send", "--to", "fx/old") == 0
+        assert "fx/old is an alias of fx/you" in capsys.readouterr().err
+
+    def test_a_copy_not_made_is_an_error_naming_it(self, registered: Path, other: Path, po: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        (third := tmp_path / "third").mkdir()
+        assert main(["register", "fx/them", "--post-office", str(po), "--identity", str(third / IDENTITY_NAME)]) == 0
+        (inbox := Mailbox(po / "mailboxes", "fx/them").inbox).rmdir()
+        inbox.write_text("", encoding="utf-8")
+        stdin(monkeypatch, "hi")
+
+        assert as_(registered, "send", "--to", "fx/you", "--cc", "fx/them") == 1
+        err = capsys.readouterr().err
+        assert "was delivered to fx/you, but not made:" in err
+        assert "  the copy to fx/them:" in err
+
+    def test_a_refusal_is_an_error(self, registered: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        stdin(monkeypatch, "hi")
+
+        assert as_(registered, "send", "--to", "fx/nobody") == 1
+        assert "ERROR: macromail: fx/nobody is not a registered address" in capsys.readouterr().err
+
+    def test_an_input_file_that_is_not_utf8_is_an_error(self, registered: Path, other: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        (message := tmp_path / "message.md").write_bytes(b"\xff\xfe")
+
+        assert as_(registered, "send", "--to", "fx/you", "-i", str(message)) == 1
+        assert "ERROR: macromail:" in capsys.readouterr().err
+
+    def test_without_an_identity_it_says_to_register(self, po: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        stdin(monkeypatch, "hi")
+
+        assert main(["send", "--to", "fx/you", "--post-office", str(po)]) == 1
+        assert "macromail register NAME" in capsys.readouterr().err
+
+
+class TestReply:
+    def test_it_replies_to_the_sender(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        first = sent_id(registered, other, capsys, monkeypatch)
+        stdin(monkeypatch, "thanks")
+
+        assert as_(other, "reply", "-m", first) == 0
+        assert as_(registered, "read", "-m", capsys.readouterr().out.strip()) == 0
+        assert f"in-reply-to:   {first}" in capsys.readouterr().out
+
+    def test_an_old_input_file_needs_force(self, registered: Path, other: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        (old := tmp_path / "reply.md").write_text("old", encoding="utf-8")
+        os.utime(old, (0, 0))
+        first = sent_id(registered, other, capsys, monkeypatch)
+
+        assert as_(other, "reply", "-m", first, "-i", str(old)) == 1
+        assert "--force sends it anyway" in capsys.readouterr().err
+        assert as_(other, "reply", "-m", first, "-i", str(old), "--force", "--to", "fx/me") == 0
+
+    def test_stdin_as_a_dash_skips_the_age_check(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        first = sent_id(registered, other, capsys, monkeypatch)
+        stdin(monkeypatch, "thanks")
+
+        assert as_(other, "reply", "-m", first, "-i", "-") == 0
+
+
+class TestCheck:
+    def test_an_empty_inbox_says_so(self, registered: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert as_(registered, "check") == 0
+        assert capsys.readouterr().out == "no mail for fx/me\n"
+
+    def test_it_lists_the_ids_with_no_reply_needed_last_and_notes_priority(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        quiet = sent_id(registered, other, capsys, monkeypatch, "--no-reply-needed")
+        loud  = sent_id(registered, other, capsys, monkeypatch, "-p", "critical")
+
+        assert as_(other, "check") == 0
+        out, err = capsys.readouterr()
+        assert out == f"{loud}\nno reply needed:\n  {quiet}\n"
+        assert f"note: {loud} is critical" in err
+
+    def test_output_goes_to_a_file(self, registered: Path, tmp_path: Path) -> None:
+        assert as_(registered, "check", "-o", str(tmp_path / "out.txt")) == 0
+        assert (tmp_path / "out.txt").read_text(encoding="utf-8") == "no mail for fx/me\n"
+
+
+class TestRead:
+    def test_new_prints_each_message_under_a_divider_with_its_marks(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        first  = sent_id(registered, other, capsys, monkeypatch, "-p", "urgent")
+        second = sent_id(registered, other, capsys, monkeypatch)
+
+        assert as_(other, "read", "--new") == 0
+        out = capsys.readouterr().out
+        assert out.startswith("===== ")
+        assert f"===== {first} [urgent] =====\n---\n" in out
+        assert f"===== {second} =====\n---\n" in out
+        assert out.count("Text.\n") == 2
+
+    def test_new_with_nothing_says_so(self, registered: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert as_(registered, "read", "--new") == 0
+        assert capsys.readouterr().out == "no new mail\n"
+
+    def test_several_messages_are_divided(self, registered: Path, other: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        first  = sent_id(registered, other, capsys, monkeypatch)
+        second = sent_id(registered, other, capsys, monkeypatch)
+        (Mailbox(tmp_path / "po" / "mailboxes", "fx/you").inbox / "x-1.md").write_text("no newline", encoding="utf-8")
+
+        assert as_(other, "read", "-m", first, second, "x-1", "-o", str(tmp_path / "out.txt")) == 0
+        text = (tmp_path / "out.txt").read_text(encoding="utf-8")
+        assert text.count("===== ") == 3
+        assert text.endswith("===== x-1 =====\nno newline\n")
+
+    def test_a_missing_message_is_an_error(self, registered: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert as_(registered, "read", "-m", "x-1") == 1
+        assert "no message x-1" in capsys.readouterr().err
+
+
+class TestKeepAndArchive:
+    def test_keep_marks_the_message_kept(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        first = sent_id(registered, other, capsys, monkeypatch)
+
+        assert as_(other, "keep", "-m", first) == 0
+        assert as_(other, "read", "--new") == 0
+        assert f"===== {first} [kept] =====" in capsys.readouterr().out
+
+    def test_archive_moves_it_and_notes_a_clash(self, registered: Path, other: Path, po: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        first  = sent_id(registered, other, capsys, monkeypatch)
+        second = sent_id(registered, other, capsys, monkeypatch)
+        (Mailbox(po / "mailboxes", "fx/you").archive / f"{second}.md").write_text("other", encoding="utf-8")
+
+        assert as_(other, "archive", "-m", first, second) == 0
+        assert f"note: {second} was already in the archive" in capsys.readouterr().err
+        assert as_(other, "check") == 0
+        assert capsys.readouterr().out == "no mail for fx/you\n"
