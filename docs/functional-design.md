@@ -4,8 +4,8 @@ What fx-macromail does, as seen by whoever sends and reads mail with it.
 
 - **How it does it** is in the [technical design](technical-design.md)
 
-- **Status:** the target design for standalone fx-macromail (backlog macroitem 000001)
-- **The code** still follows the previous design, as it stood at commit `2040f6e`, until the implementation macroitems land
+- **Status:** the design of standalone fx-macromail (backlog macroitem 000001), which the code follows
+- **The previous design,** tied to MICA's microspaces, is in git history up to commit `2040f6e`
 - **The decisions behind it** are recorded in macroitem 000001's description
 
 

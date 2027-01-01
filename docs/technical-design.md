@@ -3,8 +3,8 @@
 How standalone fx-macromail works inside.
 
 - **What it does** is in the [functional design](functional-design.md); this document links to it rather than repeating it
-- **Status:** the target design (backlog macroitem 000002)
-- **The code** still follows the previous design, as it stood at commit `2040f6e`, until the implementation macroitems land
+- **Status:** the design (backlog macroitem 000002), which the code follows
+- **The previous design,** tied to MICA's microspaces, is in git history up to commit `2040f6e`
 
 
 ## Language and dependencies
