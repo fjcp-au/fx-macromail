@@ -4,15 +4,20 @@ The command line, end to end: the post office and addresses, then the mail comma
 
 import io
 import os
+import signal
 
 from pathlib import Path
 
 import pytest
 
-from fx_macromail.__main__  import main
-from fx_macromail.identity  import IDENTITY_NAME
-from fx_macromail.mailbox   import Mailbox
-from fx_macromail.templates import shipped
+from fx_macromail.__main__   import main
+from fx_macromail.identity   import IDENTITY_NAME
+from fx_macromail.mailbox    import Mailbox
+from fx_macromail.postoffice import PostOffice, Source
+from fx_macromail.templates  import shipped
+from fx_macromail.watch      import watch_lock
+
+from test_watch import recorder
 
 
 @pytest.fixture
@@ -397,3 +402,20 @@ class TestPresence:
 
         assert as_(registered, "send", "--to", "fx/you") == 0
         assert "note: fx/you is offline (since " in capsys.readouterr().err
+
+
+class TestWatch:
+    def test_it_runs_the_command_for_waiting_mail_and_stops_on_sigterm(self, registered: Path, other: Path, po: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        id     = sent_id(registered, other, capsys, monkeypatch)
+        record = tmp_path / "record.txt"
+        before = signal.getsignal(signal.SIGTERM)
+
+        assert main(["watch", "--run", recorder(record, "import os, signal; os.kill(os.getppid(), signal.SIGTERM)"), "--post-office", str(po)]) == 0
+        assert record.read_text(encoding="utf-8").split()[:3] == ["fx/you", id, "normal"]
+        assert signal.getsignal(signal.SIGTERM) is before
+
+    def test_a_second_watch_is_refused(self, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        with watch_lock(PostOffice(po, Source.OPTION)):
+            assert main(["watch", "--run", "true", "--post-office", str(po)]) == 1
+
+        assert "another watch is running" in capsys.readouterr().err

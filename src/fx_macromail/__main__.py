@@ -3,6 +3,7 @@ The macromail command line: `init` a post office, `register` an address, `whoami
 `send` and `reply`, `check`, `read`, `keep` and `archive` your inbox, and `presence`.
 """
 
+import signal
 import sys
 
 from argparse        import SUPPRESS, Action, ArgumentParser, ArgumentTypeError, Namespace
@@ -10,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses     import dataclass
 from datetime        import datetime
 from pathlib         import Path
+from threading       import Event
 from typing          import Any
 
 from ._version   import __version__
@@ -25,6 +27,7 @@ from .postoffice import CONFIG, PostOffice, PostOfficeError
 from .presence   import Presence, PresenceError, State, set_presence
 from .templates  import shipped
 from .times      import TimeError, parse_when
+from .watch      import Watcher, WatchError, watch_lock
 
 
 PROG       = "macromail"
@@ -60,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return run(args)
 
-    except (CommandError, ConfigError, PostOfficeError, MailboxError, MailError, PresenceError, TimeError, AddressError, OSError, UnicodeDecodeError) as error:
+    except (CommandError, ConfigError, PostOfficeError, MailboxError, MailError, PresenceError, TimeError, WatchError, AddressError, OSError, UnicodeDecodeError) as error:
         print(f"ERROR: {PROG}: {error}", file=sys.stderr)
         return EXIT_FAIL
 
@@ -85,6 +88,7 @@ def run(args: Namespace) -> int:
         case "keep":      return _keep(context, args)
         case "archive":   return _archive(context, args)
         case "presence":  return _presence(context, args)
+        case "watch":     return _watch(context, args)
 
     raise AssertionError(args.command)  # pragma: no cover
 
@@ -232,6 +236,24 @@ def _presence(context: Context, args: Namespace) -> int:
     return EXIT_OK
 
 
+def _watch(context: Context, args: Namespace) -> int:
+    office  = context.post_office
+    watcher = Watcher.from_command(office, args.run, office.settings())
+    stop    = Event()
+
+    with watch_lock(office):
+        previous = {number: signal.signal(number, lambda *_: stop.set()) for number in (signal.SIGTERM, signal.SIGINT)}
+
+        try:
+            watcher.watch(stop)
+
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+
+    return EXIT_OK
+
+
 def _owner(office: PostOffice, name: str) -> Mailbox:
     """
     The registered mailbox `name` stands for, an alias resolved.
@@ -359,6 +381,9 @@ def argument_parser() -> ArgumentParser:
     set_.add_argument("state",            choices=list(State),               help="working (mid-turn), idle (at the prompt), stopped (halted) or offline (not running)")
     set_.add_argument("--until", "-u",    required=True, metavar="WHEN",     help="when the statement expires: a date-time with offset, or a duration such as 90s, 10m or 2h")
     show.add_argument("address",          metavar="ADDRESS", nargs="?",      help="the address (default: yours)")
+
+    watch = commands.add_parser("watch", parents=[common], help="run COMMAND once for each message that arrives in any inbox, until stopped")
+    watch.add_argument("--run", "-r", required=True, metavar="COMMAND", help="the command, given the recipient's address, the message's id, its priority and its path")
 
     return parser
 

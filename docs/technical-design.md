@@ -184,9 +184,12 @@ How standalone fx-macromail works inside.
 - **Every `watch-interval` seconds** it walks the mailboxes and lists each inbox with `files.is_message()`, so part files are never new
 - **New means not seen:** it keeps, per mailbox, the ids seen in the last pass
   - an id present now and not then is new
-  - its first pass sees nothing, so every message already waiting is new, except those marked `kept`
+  - its first pass sees nothing, so every message already waiting is new
+  - a message marked `kept` is never run, and one gone before it is read is skipped
 - **The command:** `shlex.split(COMMAND)` plus the address, the id, the priority and the message's path
-  - run with `subprocess.run(timeout=watch-timeout)`, one at a time
+  - run with `subprocess.run(timeout=watch-timeout)`, stdin `/dev/null`, one at a time
+  - an empty COMMAND is refused
+  - a stop waits for the command in hand, then ends the pass
   - within a pass, critical messages first, then urgent, then normal, oldest first within each
   - a message whose envelope can't be read is run as normal, and logged
 - **A command that fails or times out** is logged at warning
