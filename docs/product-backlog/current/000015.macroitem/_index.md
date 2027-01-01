@@ -12,3 +12,8 @@ type: imp
 - **Why:** there is one log folder per user, not one per post office, so two post offices could ask for different keep days on the same folder (Felix, 2027-01-02 10:13 to 10:15+11:00: "I'd rather have a config.toml"; yes to moving all the log settings)
 - **Also:** the log format is macromail's own now (Felix: "the log format that makes most sense for it"), so the test that it matches fx-microprotocol's copy goes
 - **Priority:** top (Felix)
+
+
+## Plan
+
+- 2027-01-02 10:22:42+11:00: code done: log settings in the user's config.toml, KEEP-SINCE file gone, drift test gone; 474 tests pass, 100% coverage; docs in progress
