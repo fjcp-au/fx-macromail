@@ -20,8 +20,12 @@ def parse_when(text: str, now: datetime, *, forward: bool) -> datetime:
     """
 
     if match := DURATION.fullmatch(text):
-        delta = timedelta(seconds=int(match[1]) * UNITS[match[2]])
-        return now + delta if forward else now - delta
+        try:
+            delta = timedelta(seconds=int(match[1]) * UNITS[match[2]])
+            return now + delta if forward else now - delta
+
+        except OverflowError:
+            raise TimeError(f"{text!r} is too far from now") from None
 
     try:
         moment = datetime.fromisoformat(text)

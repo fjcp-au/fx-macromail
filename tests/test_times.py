@@ -25,6 +25,11 @@ class TestParseWhen:
         with pytest.raises(TimeError, match="has no offset"):
             parse_when("2027-01-02T14:00:00", NOW, forward=True)
 
+    @pytest.mark.parametrize(("text", "forward"), [("99999999999h", True), ("99999999999h", False), ("9" * 30 + "s", True)])
+    def test_a_duration_too_far_from_now_is_refused(self, text: str, forward: bool) -> None:
+        with pytest.raises(TimeError, match="too far from now"):
+            parse_when(text, NOW, forward=forward)
+
     @pytest.mark.parametrize("text", ["soon", "2d", "-5m", "10 m", ""])
     def test_anything_else_is_refused(self, text: str) -> None:
         with pytest.raises(TimeError, match="neither a date-time with offset nor a duration"):

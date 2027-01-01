@@ -91,14 +91,14 @@ class Presence:
 
 def set_presence(mailbox: Mailbox, state: State, until: datetime, now: datetime) -> Presence:
     """
-    Writes the presence whole; `since` is kept from the old one when the state is unchanged, else it is now.
+    Writes the presence whole; `since` is kept from the old one when the state is unchanged and it hasn't expired, else it is now.
     """
 
     if until <= now:
         raise PresenceError(f"--until {until.isoformat()} is not in the future")
 
     old      = Presence.of(mailbox)
-    presence = Presence(state, old.since if old is not None and old.state == state else now, until)
+    presence = Presence(state, old.since if old is not None and old.state == state and old.known(now) else now, until)
     replace_whole(presence.to_text().encode(), mailbox.presence_path)
 
     logger.debug("presence of %s: %s until %s", mailbox.address, state, until.isoformat())

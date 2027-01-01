@@ -37,6 +37,10 @@ class TestSet:
         set_presence(mailbox, State.IDLE, LATER, NOW)
         assert set_presence(mailbox, State.IDLE, LATER + timedelta(hours=1), NOW + timedelta(minutes=5)).since == NOW
 
+    def test_the_same_state_after_an_expiry_starts_a_new_since(self, mailbox: Mailbox) -> None:
+        set_presence(mailbox, State.IDLE, LATER, NOW)
+        assert set_presence(mailbox, State.IDLE, LATER + timedelta(hours=2), LATER + timedelta(hours=1)).since == LATER + timedelta(hours=1)
+
     def test_a_new_state_starts_a_new_since(self, mailbox: Mailbox) -> None:
         set_presence(mailbox, State.IDLE, LATER, NOW)
         assert set_presence(mailbox, State.WORKING, LATER, NOW + timedelta(minutes=5)).since == NOW + timedelta(minutes=5)

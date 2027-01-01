@@ -241,7 +241,7 @@ Message text...
 - **`macromail presence set ADDRESS STATE --until WHEN`** writes it: `state`, `since` and `until`
   - ADDRESS must be registered; an alias resolves to its address
   - `--until` is required
-  - `since` is kept from the old file when the state is unchanged, else now
+  - `since` is kept from the old file when the state is unchanged and it hasn't expired, else now
 - **The states:**
   - `working`: mid-turn
   - `idle`: at the prompt
