@@ -294,14 +294,17 @@ Message text...
 - **What it checks:**
   - `config.toml` can be read and has every setting
   - each mailbox has a valid `mailbox.toml`, and its folders exist and can be written
-  - each alias points to a registered address
+  - each alias points to a registered address that is not an alias itself
   - no folder in `mailboxes/` is a stray: neither a mailbox nor on the way to one, and no part is reserved
+  - no folder in `mailboxes/` is a symbolic link
   - each presence file can be read
   - every message's envelope can be read
   - leftover part files from an interrupted write
   - the identity file in use, if any, names a registered address
 - **`macromail --check-data`** prints a JSON line `{"path": ..., "reason": ...}` for each file of the post office this version can't read, changing nothing
   - exit 0 when there is none, 1 when it listed any, 2 when the check failed
+- **Neither stops at a bad identity file or bad settings:** those are what they report
+- **The mail commands refuse to start** when the caller's mailbox holds a file in another format, listing it as `--check-data` does
 - **Only the current format is read:** fx-macromail never converts older data
 - **Old per-microspace mail** (`.microspace/mail/`) is outside the post office: the fx-agents installer finds and archives it itself
 

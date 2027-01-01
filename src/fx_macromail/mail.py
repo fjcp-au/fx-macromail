@@ -21,6 +21,7 @@ from .envelope import FENCE, Envelope, EnvelopeError, Priority, split
 from .files    import MESSAGE_SUFFIX, is_message, link_new, replace_whole
 from .mailbox  import Mailbox, MailboxError
 from .presence import Presence
+from .times    import moment_of
 
 
 type MessageID = str
@@ -160,7 +161,7 @@ class Mail:
         if length > self.settings.thread_limit:
             raise MailError(f"the thread would reach {length} messages, past the limit of {self.settings.thread_limit}: ask a person to settle it")
 
-        if input is not None and not force and (created := _moment(original.created)) is not None and input.stat().st_mtime < created.timestamp():
+        if input is not None and not force and (created := moment_of(original.created)) is not None and input.stat().st_mtime < created.timestamp():
             raise MailError(f"{input} was last written before {id} was sent, so it is probably an old reply: --force sends it anyway")
 
         recipient = to or (original.recipient if original.sender == self.mailbox.address else original.sender)
@@ -359,16 +360,6 @@ def _envelope_or_none(path: Path) -> Envelope | None:
 
     except (OSError, EnvelopeError):
         return None
-
-
-def _moment(created: str) -> datetime | None:
-    try:
-        moment = datetime.fromisoformat(created)
-
-    except ValueError:
-        return None
-
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 @contextmanager

@@ -4,7 +4,7 @@ Times given on the command line (a date-time with offset, or a duration from now
 
 import re
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 
 DURATION = re.compile(r"([0-9]+)([smh])")
@@ -37,6 +37,20 @@ def parse_when(text: str, now: datetime, *, forward: bool) -> datetime:
         raise TimeError(f"{text!r} has no offset")
 
     return moment
+
+
+def moment_of(created: str) -> datetime | None:
+    """
+    An envelope's `created` as a time, UTC if it has no offset, or None if it isn't a date-time.
+    """
+
+    try:
+        moment = datetime.fromisoformat(created)
+
+    except ValueError:
+        return None
+
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def shown(moment: datetime, now: datetime) -> str:

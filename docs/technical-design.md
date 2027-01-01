@@ -120,6 +120,7 @@ How standalone fx-macromail works inside.
 - **One `datetime.now(UTC)`** makes both the id's time and `created`, so they always agree
 - **The id:** that time as `%Y%m%dT%H%M%SZ`, `-`, and `secrets.token_hex(2)`
 - **Name order is time order, to the second:** messages sent in the same second sort in no set order, which is accepted
+  - `traffic` orders them by `created`, then `thread-length`, so a reply sent in its parent's second is still the later
 - **A message and its copies share one id,** each in its own mailbox, so `traffic` counts it once
 - **Choosing the id:** one free in every target inbox and archive and in the sender's `sent/`
   - a race that takes it in the recipient's inbox, before anything is written, makes `send` choose again
@@ -212,12 +213,38 @@ How standalone fx-macromail works inside.
   - on expiry it appends every thread's stack to `deadline.log` and exits 1, as today
 
 
+## Traffic
+
+- **`Traffic.from_office()`** reads every non-alias mailbox's inbox, sent and archive, keyed by sender and id, since two senders may share an id
+  - a `copy-of` copy is no traffic of its own
+  - an unreadable registration or message is a warning, never a failure
+- **A reply's parent** is the message of that id its sender was party to (sent, received or copied), preferring one its recipient was party to too
+  - a parent no mailbox holds still names the thread; a loop is named by its lowest key
+- **A thread's state** comes from where the newest message's recipient holds it: inbox, archive, no mailbox now, or not found
+- **`--svg`** pipes the DOT text through Graphviz's `dot -Tsvg`; with no `dot` on the PATH it prints the DOT text and a note
+
+
+## Doctor
+
+- **Each check carries on** past what it finds, so one run reports everything; nothing is created or changed
+- **Strays:** an `os.walk` over `mailboxes/`, entering only mailboxes and the folders on the way to one
+  - any other folder is a stray, and so is a reserved name outside a mailbox; a symbolic link is reported and not entered
+- **Part files:** dot-named `.part` files in the post office's root, each mailbox folder and each mail folder
+- **An unreadable message** is an error, since the start-up check would refuse it; an unreadable presence file is a warning
+
+
 ## Data checks
 
 - **`--check-data`** reads the post office's `config.toml`, every `mailbox.toml` and `presence.toml`, the identity file in use, and every message's envelope
-  - it prints a JSON line for each it can't read
-- **The startup check** of every other command covers only the settings, the caller's identity file and mailbox registration, and its inbox
-  - so a `check` stays cheap; the archives are left to `--check-data`
+  - it prints a JSON line for each in another format, and exits 2 if it couldn't open one
+  - each file is opened before it is parsed, so one it can't open is told apart from one in another format
+- **`doctor` and `--check-data`** start on neither the identity file nor the settings, which are what they check
+  - the identity file is found as usual, and its `post-office` used only if it can be read
+  - the log starts at `--log-level`, else the shipped level
+- **The start-up check:** every other command parses the settings and the identity file, and stops on either
+  - the mail commands also check the caller's `mailbox.toml`, `presence.toml` and inbox, and refuse to start on a file in another format
+  - what can't be opened is left to the command itself
+  - so a `check` stays cheap; sent and the archives are left to `--check-data`
 
 
 ## Changing over

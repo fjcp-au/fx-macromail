@@ -1,6 +1,6 @@
 """
 The macromail command line: `init` a post office, `register` an address, `whoami`, `alias` and `addresses`;
-`send` and `reply`, `check`, `read`, `keep` and `archive` your inbox, and `presence`.
+`send` and `reply`, `check`, `read`, `keep` and `archive` your inbox, and `presence`; `watch`, `traffic`, `doctor` and `--check-data`.
 """
 
 import signal
@@ -17,9 +17,11 @@ from typing          import Any
 from ._version   import __version__
 from .address    import AddressError, matches
 from .config     import ConfigError, Settings
+from .datacheck  import Report
+from .doctor     import Doctor, Level
 from .envelope   import Priority
 from .files      import replace_whole
-from .identity   import IDENTITY_NAME, Identity
+from .identity   import IDENTITY_NAME, Identity, find
 from .log        import LEVELS, init as init_log, parse_level
 from .mail       import Listed, Mail, MailError, Options, Sent, parse_header
 from .mailbox    import Mailbox, MailboxError, alias, register
@@ -27,14 +29,16 @@ from .postoffice import CONFIG, PostOffice, PostOfficeError
 from .presence   import Presence, PresenceError, State, set_presence
 from .templates  import shipped
 from .times      import TimeError, parse_when
+from .traffic    import Traffic, TrafficError, to_svg
 from .watch      import Watcher, WatchError, watch_lock
 
 
-PROG       = "macromail"
-STDIO      = "-"
-EXIT_OK    = 0
-EXIT_FAIL  = 1
-EXIT_USAGE = 2
+PROG           = "macromail"
+STDIO          = "-"
+EXIT_OK        = 0
+EXIT_FAIL      = 1
+EXIT_USAGE     = 2
+EXIT_UNCHECKED = 2
 
 
 class CommandError(Exception): ...  # pragma: no branch
@@ -58,17 +62,24 @@ class Context:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = argument_parser().parse_args(argv)
+    parser = argument_parser()
+    args   = parser.parse_args(argv)
+
+    if (args.command is None) == (not args.check_data):
+        parser.error("give a command, or --check-data on its own")
 
     try:
         return run(args)
 
-    except (CommandError, ConfigError, PostOfficeError, MailboxError, MailError, PresenceError, TimeError, WatchError, AddressError, OSError, UnicodeDecodeError) as error:
+    except (CommandError, ConfigError, PostOfficeError, MailboxError, MailError, PresenceError, TimeError, WatchError, TrafficError, AddressError, OSError, UnicodeDecodeError) as error:
         print(f"ERROR: {PROG}: {error}", file=sys.stderr)
         return EXIT_FAIL
 
 
 def run(args: Namespace) -> int:
+    if args.check_data or args.command == "doctor":
+        return _examine(args)
+
     identity = None if args.command == "register" else Identity.locate(args.identity, Path.cwd())
     context  = Context(identity, PostOffice.locate(args.post_office, identity))
 
@@ -89,6 +100,7 @@ def run(args: Namespace) -> int:
         case "archive":   return _archive(context, args)
         case "presence":  return _presence(context, args)
         case "watch":     return _watch(context, args)
+        case "traffic":   return _traffic(context, args)
 
     raise AssertionError(args.command)  # pragma: no cover
 
@@ -254,6 +266,78 @@ def _watch(context: Context, args: Namespace) -> int:
     return EXIT_OK
 
 
+def _traffic(context: Context, args: Namespace) -> int:
+    office  = context.post_office
+    now     = datetime.now().astimezone()
+    since   = None if args.since is None else parse_when(args.since, now, forward=False)
+    traffic = Traffic.from_office(office, office.settings().thread_limit, now, since, args.match)
+    _write(args.output, _traffic_text(traffic, args))
+    return EXIT_OK
+
+
+def _traffic_text(traffic: Traffic, args: Namespace) -> str:
+    if args.json:
+        return traffic.to_json()
+
+    if not (args.dot or args.svg):
+        return traffic.to_text(args.all)
+
+    dot = traffic.to_dot(args.all)
+
+    if not args.svg:
+        return dot
+
+    if (svg := to_svg(dot)) is None:
+        print("note: Graphviz's dot isn't installed, so this is the graph's DOT text, not SVG", file=sys.stderr)
+        return dot
+
+    return svg
+
+
+def _examine(args: Namespace) -> int:
+    """
+    `doctor` and `--check-data` look at what would stop the other commands, so neither stops at a bad identity file or bad settings:
+    the identity file is found but not relied on, and the log starts at `--log-level` or the shipped level.
+    """
+
+    _start_log(args, None)
+    path   = args.identity or find(Path.cwd())
+    office = PostOffice.locate(args.post_office, _identity_if_readable(path))
+    return _check_data(office, path) if args.check_data else _doctor(office, path)
+
+
+def _identity_if_readable(path: Path | None) -> Identity | None:
+    if path is None:
+        return None
+
+    try:
+        return Identity.from_path(path)
+
+    except ConfigError:
+        return None
+
+
+def _doctor(office: PostOffice, identity: Path | None) -> int:
+    findings = [*Doctor(office, identity).examine()]
+
+    for finding in findings:
+        print(finding.to_line())
+
+    return EXIT_FAIL if any(finding.level is Level.ERROR for finding in findings) else EXIT_OK
+
+
+def _check_data(office: PostOffice, identity: Path | None) -> int:
+    report = Report.of_office(office, identity)
+
+    for finding in report.findings:
+        print(finding.to_json())
+
+    for path in report.unreadable:
+        print(f"ERROR: {PROG}: can't read {path}, so can't check it", file=sys.stderr)
+
+    return EXIT_UNCHECKED if report.unreadable else EXIT_FAIL if report.findings else EXIT_OK
+
+
 def _owner(office: PostOffice, name: str) -> Mailbox:
     """
     The registered mailbox `name` stands for, an alias resolved.
@@ -265,9 +349,25 @@ def _owner(office: PostOffice, name: str) -> Mailbox:
 
 
 def _mail(context: Context, args: Namespace) -> Mail:
-    caller = context.caller
-    office = context.post_office
-    return Mail.from_mailbox(office.mailbox(caller.address), office.settings())
+    caller  = context.caller
+    office  = context.post_office
+    mailbox = office.mailbox(caller.address)
+    _refuse_stale_data(mailbox)
+    return Mail.from_mailbox(mailbox, office.settings())
+
+
+def _refuse_stale_data(mailbox: Mailbox) -> None:
+    """
+    No mail command runs on a mailbox holding files this version can't read; what can't be looked at is left to the command itself.
+    """
+
+    if not (findings := Report.for_start(mailbox).findings):
+        return
+
+    for finding in findings:
+        print(finding.to_json(), file=sys.stderr)
+
+    raise CommandError(f"will not start: the files above are not in the format this version of {PROG} reads; fx-agents-install archives them when it installs a version")
 
 
 def _options(args: Namespace) -> Options:
@@ -330,8 +430,9 @@ def argument_parser() -> ArgumentParser:
     common = _common(SUPPRESS)
     parser.add_argument("--version", "-V", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--skill",   action=_PrintSkill,     help="print the skill that teaches an AI agent to use macromail, then exit")
+    parser.add_argument("--check-data", action="store_true", help="print, as JSON lines of path and reason, each file of the post office this version can't read, then exit: 0 if there are none, 1 if there are, 2 if the check failed; it only reads")
 
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.add_parser("init",      parents=[common], help="make the post office, or add the settings a new version needs to an existing one")
     commands.add_parser("whoami",    parents=[common], help="print your address, your identity file, and the post office in use")
 
@@ -364,7 +465,18 @@ def argument_parser() -> ArgumentParser:
     which.add_argument("--message", "-m", nargs="+", metavar="ID", help="the messages, from your inbox, archive or sent/")
     which.add_argument("--new",     "-n", action="store_true",      help="every message check lists")
 
-    for parser_ in (check, read):
+    traffic = commands.add_parser("traffic", parents=[common], help="show who wrote to whom and which threads wait on someone, changing nothing")
+    traffic.add_argument("--match",       metavar="PATTERN",    help="only mail to or from the addresses this shell-style pattern matches")
+    traffic.add_argument("--since", "-s", metavar="WHEN",       help="count only the messages created since WHEN: a date-time with offset, or a duration back from now such as 90m or 2h")
+    traffic.add_argument("--all",   "-A", action="store_true", help="also list the settled threads, whose newest message its recipient has archived (--json always lists every thread)")
+    form = traffic.add_mutually_exclusive_group()
+    form.add_argument("--json", action="store_true", help="print it as JSON, for tools")
+    form.add_argument("--dot",  action="store_true", help="print it as a Graphviz graph")
+    form.add_argument("--svg",  action="store_true", help="draw it as SVG with Graphviz's dot, or print the graph when dot isn't installed")
+
+    commands.add_parser("doctor", parents=[common], help="check the post office and the identity file in use, one line per finding, changing nothing; exit 1 on any error")
+
+    for parser_ in (check, read, traffic):
         parser_.add_argument("--output", "-o", default=STDIO, metavar="FILE", help="write to FILE, or - for stdout (the default)")
 
     keep    = commands.add_parser("keep",    parents=[common], help="mark inbox messages kept, so they aren't filed away at the end of a turn")

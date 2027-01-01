@@ -3,6 +3,7 @@ The command line, end to end: the post office and addresses, then the mail comma
 """
 
 import io
+import json
 import os
 import signal
 
@@ -323,7 +324,7 @@ class TestRead:
     def test_several_messages_are_divided(self, registered: Path, other: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
         first  = sent_id(registered, other, capsys, monkeypatch)
         second = sent_id(registered, other, capsys, monkeypatch)
-        (Mailbox(tmp_path / "po" / "mailboxes", "fx/you").inbox / "x-1.md").write_text("no newline", encoding="utf-8")
+        (Mailbox(tmp_path / "po" / "mailboxes", "fx/you").archive / "x-1.md").write_text("no newline", encoding="utf-8")
 
         assert as_(other, "read", "-m", first, second, "x-1", "-o", str(tmp_path / "out.txt")) == 0
         text = (tmp_path / "out.txt").read_text(encoding="utf-8")
@@ -419,3 +420,97 @@ class TestWatch:
             assert main(["watch", "--run", "true", "--post-office", str(po)]) == 1
 
         assert "another watch is running" in capsys.readouterr().err
+
+
+class TestTraffic:
+    def test_the_text_shows_the_pair_and_the_waiting_thread(self, registered: Path, other: Path, po: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        id = sent_id(registered, other, capsys, monkeypatch)
+
+        assert main(["traffic", "--post-office", str(po), "--since", "1h", "--match", "fx/*"]) == 0
+        out = capsys.readouterr().out
+        assert out.startswith("Messages, since ")
+        assert "fx/me waiting on fx/you: 0m, since " in out
+        assert f""""Hi" ({id}, 1 in the thread, in fx/you's inbox)""" in out
+
+    def test_json_and_dot_and_an_output_file(self, registered: Path, other: Path, po: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        sent_id(registered, other, capsys, monkeypatch)
+
+        assert main(["traffic", "--post-office", str(po), "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["addresses"] == ["fx/me", "fx/you"]
+
+        assert main(["traffic", "--post-office", str(po), "--dot", "--all", "--output", str(out := tmp_path / "graph.dot")]) == 0
+        assert out.read_text(encoding="utf-8").startswith("digraph")
+
+    def test_svg_is_drawn_by_dot_or_falls_back_to_the_graph(self, po: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("fx_macromail.__main__.to_svg", lambda dot: "<svg/>")
+        assert main(["traffic", "--post-office", str(po), "--svg"]) == 0
+        assert capsys.readouterr().out == "<svg/>"
+
+        monkeypatch.setattr("fx_macromail.__main__.to_svg", lambda dot: None)
+        assert main(["traffic", "--post-office", str(po), "--svg"]) == 0
+        out, err = capsys.readouterr()
+        assert out.startswith("digraph")
+        assert "note: Graphviz's dot isn't installed" in err
+
+    def test_a_bad_since_fails(self, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert main(["traffic", "--post-office", str(po), "--since", "soon"]) == 1
+        assert "ERROR: macromail:" in capsys.readouterr().err
+
+
+class TestDoctor:
+    def test_a_sound_post_office_passes_with_the_identity_and_its_post_office(self, registered: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert as_(registered, "doctor") == 0
+        assert capsys.readouterr().out.splitlines()[-1] == f"ok:      the identity file {registered}: fx/me"
+
+    def test_the_identity_is_found_walking_up(self, registered: Path, po: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(registered.parent)
+        assert main(["doctor"]) == 0
+        assert f"the identity file {registered}: fx/me" in capsys.readouterr().out
+
+    def test_bad_settings_and_a_bad_identity_are_reported_not_fatal(self, registered: Path, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        (po / "config.toml").write_text('format = "old"\nversion = 1\n', encoding="utf-8")
+        registered.write_text("not toml [", encoding="utf-8")
+
+        assert main(["doctor", "--post-office", str(po), "--identity", str(registered)]) == 1
+        errors = [line for line in capsys.readouterr().out.splitlines() if line.startswith("error:")]
+        assert [error.split(":")[1].strip() for error in errors] == [str(po / "config.toml"), f"the identity file {registered} can't be used"]
+
+
+class TestCheckData:
+    def test_sound_data_prints_nothing(self, registered: Path, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert main(["--check-data", "--post-office", str(po)]) == 0
+        assert capsys.readouterr().out == ""
+
+    def test_each_finding_is_a_json_line_and_exit_1(self, registered: Path, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        registered.write_text('format = "old"\nversion = 1\n', encoding="utf-8")
+
+        assert main(["--check-data", "--post-office", str(po), "--identity", str(registered)]) == 1
+        assert json.loads(capsys.readouterr().out)["path"] == str(registered)
+
+    def test_what_cant_be_read_fails_the_check(self, registered: Path, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        (config := po / "config.toml").chmod(0o000)
+
+        try:
+            assert main(["--check-data", "--post-office", str(po)]) == 2
+
+        finally:
+            config.chmod(0o600)
+
+        assert f"ERROR: macromail: can't read {config}, so can't check it" in capsys.readouterr().err
+
+    def test_it_takes_no_command_and_a_command_is_needed_without_it(self, po: Path) -> None:
+        for argv in (["--check-data", "doctor"], []):
+            with pytest.raises(SystemExit) as exit:
+                main(argv)
+
+            assert exit.value.code == 2
+
+
+class TestStaleData:
+    def test_a_mail_command_wont_start_on_an_inbox_message_it_cant_read(self, registered: Path, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        (bad := Mailbox(po / "mailboxes", "fx/me").inbox / "old.md").write_text("no envelope\n", encoding="utf-8")
+
+        assert as_(registered, "check") == 1
+        err = capsys.readouterr().err
+        assert json.loads(err.splitlines()[0])["path"] == str(bad)
+        assert "ERROR: macromail: will not start: the files above are not in the format this version of macromail reads" in err
