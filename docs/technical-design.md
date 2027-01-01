@@ -187,7 +187,8 @@ How standalone fx-macromail works inside.
   - an id present now and not then is new
   - its first pass sees nothing, so every message already waiting is new
   - a message marked `kept` is never run, and one gone before it is read is skipped
-  - an inbox that can't be listed keeps its ids from the last pass, so its old mail isn't new when it can be listed again; it is warned once when it starts failing, and logged at info when it recovers
+  - an inbox that can't be listed keeps its ids from the last pass, so its old mail isn't new when it can be listed again
+  - it is warned once when it starts failing, and logged at info when it recovers
 - **The command:** `shlex.split(COMMAND)` plus the address, the id, the priority and the message's path
   - run with `subprocess.Popen` in a session of its own, stdin `/dev/null`, one at a time
   - past `watch-timeout`, its whole process group is killed, so what it started stops too
