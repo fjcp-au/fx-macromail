@@ -347,3 +347,53 @@ class TestKeepAndArchive:
         assert f"note: {second} was already in the archive" in capsys.readouterr().err
         assert as_(other, "check") == 0
         assert capsys.readouterr().out == "no mail for fx/you\n"
+
+
+class TestPresence:
+    def test_set_then_show_yours(self, registered: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert as_(registered, "presence", "set", "fx/me", "idle", "--until", "10m") == 0
+        assert capsys.readouterr().out.startswith("fx/me: idle since ")
+        assert as_(registered, "presence", "show") == 0
+        assert capsys.readouterr().out.startswith("fx/me: idle since ")
+
+    def test_an_alias_sets_its_address(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert as_(other, "alias", "fx/old") == 0
+        assert as_(registered, "presence", "set", "fx/old", "offline", "-u", "1h") == 0
+        assert capsys.readouterr().out.splitlines()[-1].startswith("fx/you: offline since ")
+
+    def test_show_with_no_presence_says_so(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert as_(registered, "presence", "show", "fx/you") == 0
+        assert capsys.readouterr().out.endswith("fx/you: presence not known\n")
+
+    def test_show_needs_no_identity_given_an_address(self, registered: Path, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert main(["presence", "show", "fx/me", "--post-office", str(po)]) == 0
+
+    def test_show_without_an_address_or_an_identity_says_to_register(self, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert main(["presence", "show", "--post-office", str(po)]) == 1
+        assert "macromail register NAME" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(("args", "message"), [
+        (["fx/nobody", "idle", "--until", "10m"],                       "not a registered address"),
+        (["fx/me",     "idle", "--until", "soon"],                      "neither a date-time with offset nor a duration"),
+        (["fx/me",     "idle", "--until", "2000-01-01T00:00:00+00:00"], "is not in the future"),
+    ])
+    def test_a_bad_set_is_an_error(self, registered: Path, args: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
+        assert as_(registered, "presence", "set", *args) == 1
+        assert message in capsys.readouterr().err
+
+    def test_addresses_shows_each_owners_presence(self, registered: Path, other: Path, po: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert as_(other, "alias", "fx/old") == 0
+        assert as_(registered, "presence", "set", "fx/me", "working", "-u", "5m") == 0
+        capsys.readouterr()
+
+        assert main(["addresses", "--post-office", str(po)]) == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[0].startswith("fx/me (working since ")
+        assert lines[1:] == ["fx/old -> fx/you", "fx/you"]
+
+    def test_send_notes_a_recipient_offline(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        assert as_(other, "presence", "set", "fx/you", "offline", "-u", "1h") == 0
+        stdin(monkeypatch, "hi")
+
+        assert as_(registered, "send", "--to", "fx/you") == 0
+        assert "note: fx/you is offline (since " in capsys.readouterr().err

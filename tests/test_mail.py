@@ -6,7 +6,7 @@ import logging
 import os
 
 from dataclasses import replace
-from datetime    import UTC, datetime
+from datetime    import UTC, datetime, timedelta
 from pathlib     import Path
 
 import pytest
@@ -17,6 +17,7 @@ from fx_macromail.identity   import Identity
 from fx_macromail.mail       import Mail, MailError, Options, message_text, parse_header
 from fx_macromail.mailbox    import alias, register
 from fx_macromail.postoffice import PostOffice
+from fx_macromail.presence   import State, set_presence
 
 
 HELLO = Options("# Hello\n\nText.\n")
@@ -95,6 +96,8 @@ class TestSend:
 
     @pytest.mark.parametrize(("to", "options", "message"), [
         ("fx/nobody", HELLO,                                             "not a registered address"),
+        ("../x",      HELLO,                                             "not a valid address"),
+        ("fx/you",    replace(HELLO, cc=("fx/../../x",)),                "not a valid address"),
         ("fx/me",     HELLO,                                             "your own address"),
         ("fx/you",    Options(" \n"),                                    "the message is empty"),
         ("fx/you",    replace(HELLO, headers=(("Bad", "x"),)),           "a key is lowercase"),
@@ -174,6 +177,22 @@ class TestSend:
 
         with pytest.raises(MailError, match="fx/old is an alias"):
             Mail.from_mailbox(old, office.settings())
+
+
+class TestPresenceNote:
+    def test_a_recipient_offline_is_noted_after_sending(self, me: Mail, you: Mail) -> None:
+        now = datetime.now(UTC)
+        set_presence(you.mailbox, State.OFFLINE, now + timedelta(hours=1), now)
+
+        assert [note for note in me.send("fx/you", HELLO).notes if "offline" in note] != []
+
+    def test_a_recipient_working_or_with_no_presence_is_not(self, me: Mail, you: Mail) -> None:
+        assert me.send("fx/you", HELLO).notes == []
+
+        now = datetime.now(UTC)
+        set_presence(you.mailbox, State.WORKING, now + timedelta(hours=1), now)
+
+        assert me.send("fx/you", HELLO).notes == []
 
 
 class TestReply:

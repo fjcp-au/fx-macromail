@@ -180,6 +180,16 @@ class TestAlias:
             alias(mailboxes, "fx/inbox", owner)
 
 
+class TestOwner:
+    def test_an_address_stands_for_itself_and_an_alias_for_its_owner(self, owner: Mailbox, mailboxes: Path) -> None:
+        assert owner.owner() == owner
+        assert alias(mailboxes, "fx/old", owner).owner() == owner
+
+    def test_an_unregistered_address_has_none(self, mailboxes: Path) -> None:
+        with pytest.raises(MailboxError, match="not a registered address"):
+            Mailbox(mailboxes, "fx/nobody").owner()
+
+
 class TestWalk:
     def test_it_skips_links_mail_folders_and_unregistered_folders(self, owner: Mailbox, mailboxes: Path, tmp_path: Path) -> None:
         (linked := tmp_path / "linked").mkdir()

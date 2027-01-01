@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from fx_macromail.address    import AddressError
 from fx_macromail.config     import ConfigError
 from fx_macromail.identity   import Identity
 from fx_macromail.mailbox    import register
@@ -111,3 +112,8 @@ class TestMailboxes:
     def test_it_lists_the_registered_mailboxes(self, office: PostOffice, tmp_path: Path) -> None:
         register(office.mailboxes, "a", Identity(tmp_path / ".macromail", "a"))
         assert office.all_mailboxes() == [office.mailbox("a")]
+
+    @pytest.mark.parametrize("name", ["../x", "a/../../x", "A"])
+    def test_a_mailbox_is_only_ever_of_a_valid_address(self, office: PostOffice, name: str) -> None:
+        with pytest.raises(AddressError, match="not a valid address"):
+            office.mailbox(name)

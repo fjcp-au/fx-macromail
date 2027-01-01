@@ -1,6 +1,6 @@
 """
 The macromail command line: `init` a post office, `register` an address, `whoami`, `alias` and `addresses`;
-`send` and `reply`, and `check`, `read`, `keep` and `archive` your inbox.
+`send` and `reply`, `check`, `read`, `keep` and `archive` your inbox, and `presence`.
 """
 
 import sys
@@ -8,6 +8,7 @@ import sys
 from argparse        import SUPPRESS, Action, ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Sequence
 from dataclasses     import dataclass
+from datetime        import datetime
 from pathlib         import Path
 from typing          import Any
 
@@ -18,9 +19,11 @@ from .envelope   import Priority
 from .identity   import IDENTITY_NAME, Identity
 from .log        import LEVELS, init as init_log, parse_level
 from .mail       import Listed, Mail, MailError, Options, Sent, parse_header
-from .mailbox    import MailboxError, alias, register
+from .mailbox    import Mailbox, MailboxError, alias, register
 from .postoffice import CONFIG, PostOffice, PostOfficeError
+from .presence   import Presence, PresenceError, State, set_presence
 from .templates  import shipped
+from .times      import TimeError, parse_when
 
 
 PROG       = "macromail"
@@ -56,7 +59,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return run(args)
 
-    except (CommandError, ConfigError, PostOfficeError, MailboxError, MailError, AddressError, OSError, UnicodeDecodeError) as error:
+    except (CommandError, ConfigError, PostOfficeError, MailboxError, MailError, PresenceError, TimeError, AddressError, OSError, UnicodeDecodeError) as error:
         print(f"ERROR: {PROG}: {error}", file=sys.stderr)
         return EXIT_FAIL
 
@@ -80,6 +83,7 @@ def run(args: Namespace) -> int:
         case "read":      return _read(context, args)
         case "keep":      return _keep(context, args)
         case "archive":   return _archive(context, args)
+        case "presence":  return _presence(context, args)
 
     raise AssertionError(args.command)  # pragma: no cover
 
@@ -129,6 +133,7 @@ def _alias(context: Context, args: Namespace) -> int:
 
 def _addresses(context: Context, args: Namespace) -> int:
     unreadable = False
+    now        = datetime.now().astimezone()
 
     for mailbox in context.post_office.all_mailboxes():
         if args.match is not None and not matches(mailbox.address, args.match):
@@ -142,7 +147,14 @@ def _addresses(context: Context, args: Namespace) -> int:
             unreadable = True
             continue
 
-        print(mailbox.address if owner is None else f"{mailbox.address} -> {owner}")
+        if owner is not None:
+            print(f"{mailbox.address} -> {owner}")
+
+        elif (presence := Presence.of(mailbox)) is not None:
+            print(f"{mailbox.address} ({presence.describe(now)})")
+
+        else:
+            print(mailbox.address)
 
     return EXIT_FAIL if unreadable else EXIT_OK
 
@@ -199,6 +211,34 @@ def _archive(context: Context, args: Namespace) -> int:
         print(f"note: {note}", file=sys.stderr)
 
     return EXIT_OK
+
+
+def _presence(context: Context, args: Namespace) -> int:
+    office = context.post_office
+    now    = datetime.now().astimezone()
+
+    match args.action:
+        case "set":
+            mailbox  = _owner(office, args.address)
+            presence = set_presence(mailbox, State(args.state), parse_when(args.until, now, forward=True), now)
+            print(f"{mailbox.address}: {presence.describe(now)}")
+
+        case _:
+            mailbox = _owner(office, args.address or context.caller.address)
+            known   = Presence.of(mailbox)
+            print(f"{mailbox.address}: {'presence not known' if known is None else known.describe(now)}")
+
+    return EXIT_OK
+
+
+def _owner(office: PostOffice, name: str) -> Mailbox:
+    """
+    The registered mailbox `name` stands for, an alias resolved.
+    """
+
+    owner = office.mailbox(name).owner()
+    owner.registration()
+    return owner
 
 
 def _mail(context: Context, args: Namespace) -> Mail:
@@ -278,7 +318,7 @@ def argument_parser() -> ArgumentParser:
     alias_ = commands.add_parser("alias", parents=[common], help="register another name for your own address")
     alias_.add_argument("alias", metavar="ALIAS", help="the other name")
 
-    addresses = commands.add_parser("addresses", parents=[common], help="list every registered address, sorted; an alias with the address it stands for")
+    addresses = commands.add_parser("addresses", parents=[common], help="list every registered address, sorted, with its owner's presence; an alias with the address it stands for")
     addresses.add_argument("--match", metavar="PATTERN", help="only the addresses this shell-style pattern matches (* matches across / too)")
 
     send  = commands.add_parser("send",  parents=[common], help="send a message and print its id")
@@ -309,6 +349,15 @@ def argument_parser() -> ArgumentParser:
 
     for parser_ in (keep, archive):
         parser_.add_argument("--message", "-m", nargs="+", required=True, metavar="ID", help="the messages, with or without .md")
+
+    presence = commands.add_parser("presence", parents=[common], help="set or show the state an address's owner is in")
+    actions  = presence.add_subparsers(dest="action", required=True, metavar="ACTION")
+    set_     = actions.add_parser("set",  parents=[common], help="write an address's presence; an alias sets its address's")
+    show     = actions.add_parser("show", parents=[common], help="print an address's presence (yours without ADDRESS)")
+    set_.add_argument("address",          metavar="ADDRESS",                 help="the address")
+    set_.add_argument("state",            choices=list(State),               help="working (mid-turn), idle (at the prompt), stopped (halted) or offline (not running)")
+    set_.add_argument("--until", "-u",    required=True, metavar="WHEN",     help="when the statement expires: a date-time with offset, or a duration such as 90s, 10m or 2h")
+    show.add_argument("address",          metavar="ADDRESS", nargs="?",      help="the address (default: yours)")
 
     return parser
 

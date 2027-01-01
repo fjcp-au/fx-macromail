@@ -12,7 +12,7 @@ from enum        import StrEnum
 from pathlib     import Path
 from typing      import Self
 
-from .address   import Address
+from .address   import validate
 from .config    import POSTOFFICE_FORMAT, Settings, checked, read
 from .files     import link_new, replace_whole
 from .identity  import Identity
@@ -73,8 +73,12 @@ class PostOffice:
 
         return Settings.from_path(self.config_path)
 
-    def mailbox(self, address: Address) -> Mailbox:
-        return Mailbox(self.mailboxes, address)
+    def mailbox(self, address: str) -> Mailbox:
+        """
+        The mailbox of a valid address, so a name like `../x` never reaches outside `mailboxes/`.
+        """
+
+        return Mailbox(self.mailboxes, validate(address))
 
     def all_mailboxes(self) -> list[Mailbox]:
         return mailboxes_in(self.mailboxes)

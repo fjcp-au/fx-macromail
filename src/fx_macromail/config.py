@@ -1,5 +1,5 @@
 """
-The TOML files macromail owns: the post office's settings, a mailbox's registration and the identity file; each read, checked and written here.
+The TOML files macromail owns: the post office's settings, a mailbox's registration and the identity file, and the helpers `presence.py` reads its file with.
 """
 
 import json
@@ -153,7 +153,7 @@ class Registration:
 
         return cls(
             address    = address_in(table, "address", path),
-            registered = _aware(required(table, "registered", datetime, path), "registered", path),
+            registered = aware(required(table, "registered", datetime, path), "registered", path),
             alias_of   = address_in(table, "alias-of", path) if "alias-of" in table else None,
         )
 
@@ -180,7 +180,7 @@ class IdentityFile:
         return toml_lines({"format": IDENTITY_FORMAT, "version": VERSION, "address": self.address, "post-office": None if self.post_office is None else str(self.post_office)})
 
 
-def _aware(value: datetime, key: str, source: Path) -> datetime:
+def aware(value: datetime, key: str, source: Path) -> datetime:
     if value.tzinfo is None:
         raise ConfigError(f"{source}: {key!r} has no offset")
 

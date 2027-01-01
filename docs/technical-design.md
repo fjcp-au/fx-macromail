@@ -28,7 +28,8 @@ How standalone fx-macromail works inside.
 | `mailbox.py`    | `Mailbox`: registration, aliases, its folders, the inbox lock                                                                                | new, replacing `microbox.py`                |
 | `mail.py`       | `send`, `reply`, `check`, `read`, `keep`, `archive`; message ids and texts                                                                   | rewritten                                   |
 | `envelope.py`   | the flat front matter parser, with the new keys                                                                                              | kept, keys changed                          |
-| `presence.py`   | `Presence`: reading, writing and expiry                                                                                                      | new                                         |
+| `presence.py`   | `Presence`: reading, writing and expiry, the note after a send                                                                               | new                                         |
+| `times.py`      | parsing WHEN (a date-time with offset, or a duration) and showing a time in local time                                                       | new                                         |
 | `watch.py`      | `Watcher`: the polling loop, new-message detection, running the command                                                                      | new, replacing `scanner.py` and `runner.py` |
 | `traffic.py`    | the traffic report, reading the mailboxes                                                                                                    | kept, its source changed                    |
 | `doctor.py`     | the `doctor` checks over the post office                                                                                                     | rewritten                                   |

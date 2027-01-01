@@ -1,8 +1,11 @@
 """
-Shared fixtures: a home folder of the tests' own with no XDG folders set, a ready post office, and the package's log handlers removed after each test.
+Shared fixtures: a home folder of the tests' own with no XDG folders set, Melbourne as the local time zone, a ready post office,
+and the package's log handlers removed after each test.
 """
 
 import logging
+import os
+import time
 
 from collections.abc import Iterator
 from pathlib         import Path
@@ -21,6 +24,25 @@ def home(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: 
     monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     monkeypatch.chdir(tmp_path)
     return home
+
+
+@pytest.fixture(autouse=True)
+def local_zone() -> Iterator[None]:
+    """
+    Times shown to people are local, so every test runs in one zone, whatever the machine's.
+    """
+
+    before           = os.environ.get("TZ")
+    os.environ["TZ"] = "Australia/Melbourne"
+    time.tzset()
+    yield
+
+    if before is None:
+        del os.environ["TZ"]
+    else:
+        os.environ["TZ"] = before
+
+    time.tzset()
 
 
 @pytest.fixture(autouse=True)

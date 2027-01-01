@@ -39,6 +39,10 @@ class Mailbox:
         return self.folder / REGISTRATION
 
     @property
+    def presence_path(self) -> Path:
+        return self.folder / PRESENCE
+
+    @property
     def inbox(self) -> Path:
         return self.folder / "inbox"
 
@@ -58,6 +62,14 @@ class Mailbox:
             raise MailboxError(f"{self.address} is not a registered address")
 
         return Registration.from_path(self.registration_path)
+
+    def owner(self) -> Mailbox:
+        """
+        The mailbox this address stands for: itself, or the one it is an alias of.
+        """
+
+        alias_of = self.registration().alias_of
+        return self if alias_of is None else Mailbox(self.mailboxes, alias_of)
 
     def check_links(self) -> None:
         """

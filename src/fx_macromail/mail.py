@@ -15,11 +15,12 @@ from datetime        import UTC, datetime
 from pathlib         import Path
 from typing          import Self
 
-from .address  import Address
+from .address  import Address, AddressError, validate
 from .config   import Settings
 from .envelope import FENCE, Envelope, EnvelopeError, Priority, split
 from .files    import MESSAGE_SUFFIX, is_message, link_new, replace_whole
 from .mailbox  import Mailbox, MailboxError
+from .presence import Presence
 
 
 type MessageID = str
@@ -101,7 +102,7 @@ class Mail:
 
     def send(self, to: str, options: Options, *, in_reply_to: MessageID | None = None, thread_length: int = 1) -> Sent:
         """
-        Checks everything, then writes the recipient's copy, each cc's, and yours in `sent/`, under one id.
+        Checks everything, then writes the recipient's copy, each cc's, and yours in `sent/`, under one id; then notes the recipient's presence when a reply may be slow.
         """
 
         notes           = []
@@ -142,6 +143,10 @@ class Mail:
             self._deliver(copy_text, self._mailbox(copy).inbox, id, f"the copy to {copy}", sent, copy)
 
         self._deliver(text, self.mailbox.sent, id, "your copy in sent/", sent, None)
+
+        if (presence := Presence.of(self._mailbox(recipient))) and (note := presence.note(recipient, datetime.now(UTC))):
+            sent.notes.append(note)
+
         return sent
 
     def reply(self, id: MessageID, to: str | None, options: Options, *, input: Path | None = None, force: bool = False) -> Sent:
@@ -232,13 +237,13 @@ class Mail:
 
     def _target(self, name: str) -> tuple[Address, str | None]:
         """
-        The address mail for `name` goes to, an alias resolved once, with a note when it was; refused when it isn't registered, or is you.
+        The address mail for `name` goes to, an alias resolved once, with a note when it was; refused when it isn't a valid address, isn't registered, or is you.
         """
 
         try:
-            registration = self._mailbox(name).registration()
+            registration = self._mailbox(validate(name)).registration()
 
-        except MailboxError as error:
+        except (AddressError, MailboxError) as error:
             raise MailError(str(error)) from error
 
         address = registration.alias_of or registration.address
