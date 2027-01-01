@@ -18,3 +18,4 @@ type: imp
 
 - 2027-01-02 10:22:42+11:00: code done: log settings in the user's config.toml, KEEP-SINCE file gone, drift test gone; 474 tests pass, 100% coverage; docs in progress
 - 2027-01-02 10:23:39+11:00: code and docs committed on standalone; review asked of the reviewer; human review not needed (Felix)
+- 2027-01-02 10:27:51+11:00: review: one finding (folder name typed in three places), fixed in b72bd71; focused re-review asked
