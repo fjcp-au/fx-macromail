@@ -17,3 +17,4 @@ type: bug
 
 - 2027-01-02 10:15:07+11:00: Felix set the priority to top (2027-01-02 10:14+11:00)
 - 2027-01-02 10:16:23+11:00: 001 is the one microitem made at filing; the implement defaults 002 to 008 replace it
+- 2027-01-02 10:31:27+11:00: Done: traffic treats a thread whose newest message needs no reply as settled (1cc2bd1) on branch standalone (not yet merged or released: that is 000010); code and test reviews passed (reviewer, crude mail), human review not needed (Felix); build and smoke test of the installed wheel passed 2027-01-02
