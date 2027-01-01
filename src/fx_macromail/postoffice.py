@@ -14,6 +14,7 @@ from .address   import validate
 from .config    import CONFIG, POSTOFFICE_FORMAT, Settings
 from .identity  import Identity
 from .install   import install
+from .log       import PROGRAM
 from .mailbox   import Mailbox, mailboxes_in
 from .templates import shipped
 
@@ -100,4 +101,4 @@ class PostOffice:
 def default_root() -> Path:
     data = os.environ.get("XDG_DATA_HOME", "")
     base = Path(data) if Path(data).is_absolute() else Path.home() / ".local" / "share"
-    return base / "fx-macromail" / "postoffice"
+    return base / PROGRAM / "postoffice"

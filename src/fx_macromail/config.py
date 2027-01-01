@@ -12,7 +12,7 @@ from pathlib     import Path
 from typing      import Any, Self
 
 from .address import Address, AddressError, validate
-from .log     import LEVELS, Days
+from .log     import LEVELS, PROGRAM, Days
 
 
 type Seconds = float
@@ -172,12 +172,12 @@ class LogSettings:
 
 def user_config_path() -> Path:
     """
-    `config.toml` in the XDG config folder's `fx-macromail/`; a relative XDG_CONFIG_HOME is ignored, as the XDG spec says.
+    `config.toml` in the XDG config folder's `fx-macromail/` (`PROGRAM`); a relative XDG_CONFIG_HOME is ignored, as the XDG spec says.
     """
 
     config = os.environ.get("XDG_CONFIG_HOME", "")
     base   = Path(config) if Path(config).is_absolute() else Path.home() / ".config"
-    return base / "fx-macromail" / CONFIG
+    return base / PROGRAM / CONFIG
 
 
 @dataclass(frozen=True)
