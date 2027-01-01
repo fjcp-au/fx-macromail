@@ -12,3 +12,8 @@ Felix, 2027-01-02 00:33: rewrite `docs/technical-design.md` for standalone fx-ma
 
 - **What it follows:** the functional design rewritten in the prerequisite macroitem; the decisions are listed there
 - **What it covers:** the modules kept, changed and removed; the post office layout on disk; direct delivery without a mover; new message file names; the identity file lookup; presence files; the `watch` command; logging in its new folder
+
+
+## Plan
+
+- 2027-01-02 00:41:59+11:00: technical design rewritten for standalone fx-macromail; waiting for its review

@@ -42,6 +42,8 @@ What fx-macromail does, as seen by whoever sends and reads mail with it. How it 
 - **The settings** are in `config.toml`, and every one is required: a missing one is an error naming it and the file, never filled in by the code
   - `thread-limit`: the most messages a thread may hold (shipped as 30)
   - `watch-interval`: how often `watch` looks for new mail, in seconds (shipped as 1)
+  - `watch-timeout`: how long `watch` lets COMMAND run before stopping it, in seconds (shipped as 30)
+  - `log-level`: the least important level logged (see [Logs](#logs))
 - **A mailbox folder mirrors its address,** one folder per part, so `fx-agents/*` is one folder to look in
 - **A folder is a mailbox** when it holds `mailbox.toml`; a mailbox may also hold other mailboxes (`fx-agents/arch` and `fx-agents/arch/tech-lead` can both be addresses)
 - **Mail is plain files,** and is no longer committed to any repo
@@ -193,6 +195,7 @@ Message text...
 - **COMMAND gets,** as arguments: the recipient's address, the message's id, its priority, and the path to the message
 - **At start,** it runs COMMAND for every message already in an inbox, so mail that came while nothing watched still wakes its agent
 - **It looks every `watch-interval` seconds;** it stops cleanly on SIGTERM or Ctrl-C
+- **A COMMAND that fails, or runs past `watch-timeout`,** is logged and not retried: the agent finds the message at its next check
 - **Under MICA,** FXMacroscope runs it as a background task for the whole app, and COMMAND asks FXMacroscope to nudge the owner with "check your mail" at the message's priority; never the message's text
 
 
