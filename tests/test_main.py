@@ -7,11 +7,15 @@ import json
 import os
 import signal
 
-from pathlib import Path
+from collections.abc import Iterator
+from contextlib      import contextmanager
+from pathlib         import Path
 
 import pytest
 
+from fx_macromail            import __main__ as cli
 from fx_macromail.__main__   import main
+from fx_macromail.log        import CURRENT, logs_folder
 from fx_macromail.identity   import IDENTITY_NAME
 from fx_macromail.mailbox    import Mailbox
 from fx_macromail.postoffice import PostOffice, Source
@@ -403,6 +407,44 @@ class TestPresence:
 
         assert as_(registered, "send", "--to", "fx/you") == 0
         assert "note: fx/you is offline (since " in capsys.readouterr().err
+
+
+class TestDeadlineAndLog:
+    @pytest.fixture
+    def deadlines(self, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+        armed: list[float] = []
+
+        @contextmanager
+        def spy(seconds: float) -> Iterator[None]:
+            armed.append(seconds)
+            yield
+
+        monkeypatch.setattr(cli, "deadline", spy)
+        return armed
+
+    def test_a_command_runs_under_the_post_offices_deadline(self, registered: Path, po: Path, deadlines: list[float]) -> None:
+        config = po / "config.toml"
+        config.write_text(config.read_text(encoding="utf-8").replace(f"deadline = {cli._shipped_settings().deadline:g}", "deadline = 7"), encoding="utf-8")
+
+        assert as_(registered, "check") == 0
+        assert deadlines == [7]
+
+    @pytest.mark.parametrize("command", [["doctor"], ["--check-data"]])
+    def test_doctor_and_check_data_run_under_the_shipped_deadline(self, po: Path, deadlines: list[float], command: list[str]) -> None:
+        main([*command, "--post-office", str(po)])
+        assert deadlines == [cli._shipped_settings().deadline]
+
+    def test_watch_has_no_deadline(self, po: Path, deadlines: list[float]) -> None:
+        with watch_lock(PostOffice(po, Source.OPTION)):
+            assert main(["watch", "--run", "true", "--post-office", str(po)]) == 1
+
+        assert deadlines == []
+
+    def test_a_log_line_names_the_callers_address(self, registered: Path, other: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+        sent_id(registered, other, capsys, monkeypatch)
+
+        last = (logs_folder() / CURRENT).read_text(encoding="utf-8").splitlines()[-1]
+        assert " agent fx/me " in last
 
 
 class TestWatch:

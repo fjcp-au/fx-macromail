@@ -11,12 +11,11 @@ from pathlib     import Path
 from typing      import Any, Self
 
 from .address import Address, AddressError, validate
-from .log     import LEVELS
+from .log     import LEVELS, Days
 
 
 type Seconds = float
 type Count   = int
-type Days    = int
 
 VERSION           = 1
 POSTOFFICE_FORMAT = "fx-macromail-postoffice"

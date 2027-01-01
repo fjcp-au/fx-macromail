@@ -18,6 +18,7 @@ from ._version   import __version__
 from .address    import AddressError, matches
 from .config     import ConfigError, Settings
 from .datacheck  import Report
+from .deadline   import deadline
 from .doctor     import Doctor, Level
 from .envelope   import Priority
 from .files      import replace_whole
@@ -82,10 +83,17 @@ def run(args: Namespace) -> int:
 
     identity = None if args.command == "register" else Identity.locate(args.identity, Path.cwd())
     context  = Context(identity, PostOffice.locate(args.post_office, identity))
+    settings = _shipped_settings() if args.command == "init" else context.post_office.settings()
+    _start_log(args, settings, identity)
 
-    if args.command != "init":
-        _start_log(args, context.post_office.settings())
+    if args.command == "watch":
+        return _watch(context, args)
 
+    with deadline(settings.deadline):
+        return _command(context, args)
+
+
+def _command(context: Context, args: Namespace) -> int:
     match args.command:
         case "init":      return _init(context, args)
         case "register":  return _register(context, args)
@@ -99,7 +107,6 @@ def run(args: Namespace) -> int:
         case "keep":      return _keep(context, args)
         case "archive":   return _archive(context, args)
         case "presence":  return _presence(context, args)
-        case "watch":     return _watch(context, args)
         case "traffic":   return _traffic(context, args)
 
     raise AssertionError(args.command)  # pragma: no cover
@@ -107,7 +114,6 @@ def run(args: Namespace) -> int:
 
 def _init(context: Context, args: Namespace) -> int:
     office = context.post_office
-    _start_log(args, None)
 
     for line in office.init():
         print(line, file=sys.stderr)
@@ -297,13 +303,17 @@ def _traffic_text(traffic: Traffic, args: Namespace) -> str:
 def _examine(args: Namespace) -> int:
     """
     `doctor` and `--check-data` look at what would stop the other commands, so neither stops at a bad identity file or bad settings:
-    the identity file is found but not relied on, and the log starts at `--log-level` or the shipped level.
+    the identity file is found but not relied on, and the log and the deadline take the shipped settings.
     """
 
-    _start_log(args, None)
-    path   = args.identity or find(Path.cwd())
-    office = PostOffice.locate(args.post_office, _identity_if_readable(path))
-    return _check_data(office, path) if args.check_data else _doctor(office, path)
+    settings = _shipped_settings()
+    path     = args.identity or find(Path.cwd())
+    identity = _identity_if_readable(path)
+    _start_log(args, settings, identity)
+
+    with deadline(settings.deadline):
+        office = PostOffice.locate(args.post_office, identity)
+        return _check_data(office, path) if args.check_data else _doctor(office, path)
 
 
 def _identity_if_readable(path: Path | None) -> Identity | None:
@@ -408,21 +418,20 @@ def _write(output: str, text: str) -> None:
         replace_whole(text.encode(), Path(output))
 
 
-def _start_log(args: Namespace, settings: Settings | None) -> None:
+def _start_log(args: Namespace, settings: Settings, identity: Identity | None) -> None:
     """
-    Logs at `--log-level`, else the post office's `log-level`; `init`, before there is one, at the shipped one's.
+    Logs at `--log-level`, else the settings' `log-level`, each line naming the caller's address when there is an identity.
     """
 
-    if args.log_level is not None:
-        level = args.log_level
+    init_log(parse_level(args.log_level or settings.log_level), settings.log_keep_days, agent=None if identity is None else identity.address)
 
-    elif settings is not None:
-        level = settings.log_level
 
-    else:
-        level = Settings.from_text(shipped(CONFIG), Path("shipped", CONFIG)).log_level
+def _shipped_settings() -> Settings:
+    """
+    The shipped `config.toml`'s settings, for what runs before there is a post office (`init`) or on one whose settings may be bad (`doctor`, `--check-data`).
+    """
 
-    init_log(parse_level(level))
+    return Settings.from_text(shipped(CONFIG), Path("shipped", CONFIG))
 
 
 def argument_parser() -> ArgumentParser:

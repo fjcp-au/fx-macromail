@@ -20,7 +20,8 @@ How standalone fx-macromail works inside.
 
 | Module          | Responsibility                                                                                                                               | From the old code                           |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| `__main__.py`   | the CLI: parsing, the startup data check, the deadline, exit codes                                                                           | rewritten                                   |
+| `__main__.py`   | the CLI: parsing, the startup data check, exit codes                                                                                         | rewritten                                   |
+| `deadline.py`   | the one-shot commands' deadline: the timer, and the stacks written to `deadline.log` on expiry                                               | moved out of `__main__.py`                  |
 | `postoffice.py` | `PostOffice`: finding it (`--post-office`, the identity file, the XDG default), `init`, its settings, mailboxes by address, the mailbox walk | new                                         |
 | `config.py`     | the file formats: the post office's settings, `mailbox.toml`, `presence.toml`, the identity file; reading and checking each                  | rewritten                                   |
 | `address.py`    | validating an address, its folder path, reserved parts, shell-style matching                                                                 | new, replacing `addresses.py`               |
@@ -205,13 +206,16 @@ How standalone fx-macromail works inside.
 
 - **`log.py` is kept,** with the same line format, file names and rotation (fx-microprotocol's `docs/logging.md`)
   - it takes its days kept from `log-keep-days`
+  - it still reads `KEEP-SINCE` from the folder above its own, now `fx-macromail/KEEP-SINCE`
   - the fixture copy in `tests/fixtures/log/` stays byte-identical to fx-microprotocol's
 - **The folder:** in the functional design's [Logs](functional-design.md#logs)
 - **Every command logs,** since under MICA they run through safe scripts outside the sandbox
-  - the line's agent field is the caller's address, or `-` for a command with no identity
+  - the line's agent field is the caller's address; a command with no identity (`init`, `register`) leaves the field out, as the shared format does
   - a write that fails is dropped, never an error
 - **The deadline:** every command but `watch`, with stdin not a terminal, arms a timer of `deadline` seconds
-  - on expiry it appends every thread's stack to `deadline.log` and exits 1, as today
+  - on expiry it appends every thread's stack to `deadline.log` in the log folder and exits 1; if that can't be opened, the stacks go to stderr
+  - a failure to record still exits 1
+- **Whose settings:** `init`, `doctor` and `--check-data` take the log and deadline settings from the shipped `config.toml`, since the post office's may not exist or be readable; every other command takes the post office's
 
 
 ## Traffic
@@ -241,7 +245,7 @@ How standalone fx-macromail works inside.
   - each file is opened before it is parsed, so one it can't open is told apart from one in another format
 - **`doctor` and `--check-data`** start on neither the identity file nor the settings, which are what they check
   - the identity file is found as usual, and its `post-office` used only if it can be read
-  - the log starts at `--log-level`, else the shipped level
+  - the log and the deadline take the shipped settings, as in [Logging](#logging)
 - **The start-up check:** every other command parses the settings and the identity file, and stops on either
   - the mail commands also check the caller's `mailbox.toml`, `presence.toml` and inbox, and refuse to start on a file in another format
   - what can't be opened is left to the command itself

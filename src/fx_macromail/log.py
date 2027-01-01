@@ -18,11 +18,9 @@ PROGRAM         = "fx-macromail"
 PACKAGE         = "fx_macromail"
 TRACE           = 5
 LEVELS          = {"trace": TRACE, "debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR, "critical": logging.CRITICAL}
-DEFAULT_LEVEL   = "info"
 MAX_LINE_BYTES  = 64 * 1024
 KEPT_BYTES      = 65496
 MAX_FILE_BYTES  = 10 * 1024 * 1024
-KEEP            = timedelta(days=30)
 CURRENT         = "current.log"
 KEEP_SINCE      = "KEEP-SINCE"
 LOCK            = ".rotate.lock"
@@ -30,6 +28,7 @@ CURRENT_PART    = ".current.log.part"
 FILE_NAME       = re.compile(r"(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(\d{2})([+-])(\d{2})(\d{2})\.log")
 
 type Identity = tuple[int, int]
+type Days     = int
 
 
 def parse_level(name: str) -> int:
@@ -94,13 +93,14 @@ def must_rotate(name: str, size: int, now: datetime) -> bool:
     return size >= MAX_FILE_BYTES or now >= _next_midnight(start)
 
 
-def expired(names: list[str], now: datetime, keep_since: str | None = None) -> list[str]:
+def expired(names: list[str], now: datetime, keep_since: str | None = None, *, keep_days: Days) -> list[str]:
     """
-    The log files that began more than thirty days ago and whose day ended at or before `keep_since`, the text of the KEEP-SINCE file; other names are never listed.
+    The log files that began more than `keep_days` ago and whose day ended at or before `keep_since`, the text of the KEEP-SINCE file; other names are never listed.
     """
 
-    keep = _keep_time(keep_since)
-    return [name for name in names if (start := parse_file_name(name)) is not None and start < now - KEEP and (keep is None or _next_midnight(start) <= keep)]
+    keep   = _keep_time(keep_since)
+    oldest = now - timedelta(days=keep_days)
+    return [name for name in names if (start := parse_file_name(name)) is not None and start < oldest and (keep is None or _next_midnight(start) <= keep)]
 
 
 def _keep_time(text: str | None) -> datetime | None:
@@ -114,10 +114,10 @@ def _next_midnight(start: datetime) -> datetime:
 def logs_folder() -> Path:
     state = os.environ.get("XDG_STATE_HOME")
     base  = Path(state) if state else Path.home() / ".local" / "state"
-    return base / "fx-agents" / "logs" / PROGRAM
+    return base / PROGRAM / "logs"
 
 
-def init(level: int, *, folder: Path | None = None, agent: str | None = None, stream: TextIO | None = None, echo: bool = True) -> None:
+def init(level: int, keep_days: Days, *, folder: Path | None = None, agent: str | None = None, stream: TextIO | None = None, echo: bool = True) -> None:
     """
     Sends the package's log to its file and, unless `echo` is false, to stderr, each line the same; any handlers a former call set are replaced.
     """
@@ -131,7 +131,7 @@ def init(level: int, *, folder: Path | None = None, agent: str | None = None, st
         handler.close()
 
     formatter = Formatter(agent)
-    file      = Handler(Writer(folder or logs_folder()))
+    file      = Handler(Writer(folder or logs_folder(), keep_days))
     handlers: list[logging.Handler] = [file, _Stderr(stream or sys.stderr)] if echo else [file]
 
     for new in handlers:
@@ -181,8 +181,9 @@ class Writer:
     Nothing is made until the first line.
     """
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, keep_days: Days) -> None:
         self.folder                  = folder
+        self.keep_days               = keep_days
         self._fd:   int      | None = None
         self._name: str      | None = None
         self._id:   Identity | None = None
@@ -271,7 +272,7 @@ class Writer:
             return None
 
     def _sweep(self, now: datetime) -> None:
-        for name in expired([path.name for path in self.folder.iterdir()], now, self._keep_since()):
+        for name in expired([path.name for path in self.folder.iterdir()], now, self._keep_since(), keep_days=self.keep_days):
             with suppress(OSError):
                 (self.folder / name).unlink()
 
