@@ -16,7 +16,7 @@
 - **The tests are hermetic:** `tests/conftest.py` gives each test a home folder of its own with no XDG folders set, and a post office in a temporary folder
 - **The tests are gated at 100% coverage**
 - **The version** comes from the git tag (hatchling with hatch-vcs)
-- **The release chain:** `git-tag`, `git-push`, `uv run poe release-assets X.Y.Z`, `publish-release`, `install-release`
+- **The release chain:** tag, push, `uv run poe release-assets X.Y.Z`, publish the GitHub release (`gh release create` with the wheel and `SHA256SUMS`), update `Formula/fx-macromail.rb` in the tap, `brew upgrade fjcp-au/tap/fx-macromail`; the README's "Releasing" has the details
 - **Fresh-install design:** the program reads only the current format of its data and never migrates
 - **`--check-data`** finds what it can't read, and the installer archives it
 

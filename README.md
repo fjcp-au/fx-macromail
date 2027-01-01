@@ -72,6 +72,7 @@ brew install fjcp-au/tap/fx-macromail
 - **The repo is private,** so Homebrew needs `HOMEBREW_GITHUB_API_TOKEN` set; the tap's README says how
 - **The formula** is in the private tap `fjcp-au/homebrew-tap`, and runs on Homebrew's `python@3.14`
 - **Then** run `macromail init` once, to make the post office and your `config.toml`
+- **Moving from a uv install:** run `uv tool uninstall fx-macromail` before the first `brew install`, or the old commands in `~/.local/bin` may shadow the new ones; `which -a macromail` then lists only `/opt/homebrew/bin`
 
 
 ## The AI skill
@@ -96,8 +97,8 @@ uv run poe install   # install the working tree with uv tool, to try it (uninsta
 - **Ship it:** test, commit, tag (`vX.Y.Z`), push (tags included), publish, update the tap, install, in that order
 - **Publish:** `uv run poe release-assets X.Y.Z` builds the release asset from the tag's tree, not the working tree: `tmp/release/X.Y.Z/fx_macromail-X.Y.Z-py3-none-any.whl`, alone in its directory
   - it then installs the wheel into a clean, throwaway `uv tool` environment and checks it reports `X.Y.Z`
-  - then the `publish-release` tool (version `X.Y.Z`, assets `tmp/release/X.Y.Z`) adds `SHA256SUMS` and attaches both to the GitHub release for the pushed tag
-- **Update the tap:** `Formula/fx-macromail.rb` in `fjcp-au/homebrew-tap` gets the new version and the wheel's SHA-256, committed and pushed (`publish-release` does this when it finds the tap)
+  - then `shasum -a 256` of the wheel goes into `SHA256SUMS` beside it, and `gh release create vX.Y.Z` attaches both to the GitHub release for the pushed tag (the `publish-release` tool can't find macrolog items)
+- **Update the tap:** `Formula/fx-macromail.rb` in `fjcp-au/homebrew-tap` gets the new `version` and `sha256` (from `SHA256SUMS`), by hand, then is committed and pushed
 - **Install:** `brew update`, then `brew upgrade fjcp-au/tap/fx-macromail`, so what's installed is exactly what's published
 
 
