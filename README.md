@@ -15,7 +15,7 @@ Mail between agents on one computer, through a shared post office.
 
 ```text
 ~/.local/share/fx-macromail/postoffice/
-├── config.toml                  # the settings, every one required
+├── config.toml                  # the post office's settings, every one required
 └── mailboxes/
     └── fx-agents/arch/tech-lead/
         ├── mailbox.toml         # its registration
@@ -23,6 +23,9 @@ Mail between agents on one computer, through a shared post office.
         ├── inbox/               # mail delivered to it
         ├── sent/                # mail it sent
         └── archive/             # mail it received and filed
+
+~/.config/fx-macromail/
+└── config.toml                  # your log settings: level, days kept, optional keep-since
 ```
 
 - **`send` delivers straight away:** it writes the message whole into the recipient's inbox, each copy's inbox, and the sender's `sent/`
@@ -56,6 +59,7 @@ Mail between agents on one computer, through a shared post office.
 - **The command** is also installed as `fx-macromail` and `mama`
 - **Every command** takes `--post-office DIR`, `--identity FILE` and `--log-level LEVEL`, and `--help`
 - **The log** is `$XDG_STATE_HOME/fx-macromail/logs/current.log` (else under `~/.local/state/`), not under `fx-agents/` with the suite's other logs
+- **Its settings** are in your own `config.toml` under `$XDG_CONFIG_HOME/fx-macromail/` (else `~/.config/`), which `macromail init` makes
 - **The full behaviour** of each, with every option, is in the [functional design](docs/functional-design.md)
 
 

@@ -46,6 +46,7 @@ What fx-macromail does, as seen by whoever sends and reads mail with it.
   3. the default: `postoffice/` under `$XDG_DATA_HOME/fx-macromail/` (else `~/.local/share/fx-macromail/`)
 - **The folder above the default** is left free for other things
 - **`macromail init [--post-office DIR]`** creates a post office: the folder, `mailboxes/`, and `config.toml` copied from the one shipped with the package
+  - it makes the user's config too, when there is none (see [Settings](#settings))
   - every other command refuses a folder that isn't a post office, naming `init`
   - the installer runs `init` for the default post office
 - **A mailbox folder mirrors its address,** one folder per part, so `fx-agents/*` is one folder to look in
@@ -56,10 +57,16 @@ What fx-macromail does, as seen by whoever sends and reads mail with it.
 
 ## Settings
 
-- **The settings are in the post office's `config.toml`,** and every one is required
+- **Two files:**
+  - the post office's `config.toml`, for how its mail moves
+  - the user's `config.toml`, in `$XDG_CONFIG_HOME/fx-macromail/` (else `~/.config/fx-macromail/`), for the log: there is one log folder per user, whatever post office a command uses
+- **Every setting is required,** unless the table says optional
 - **A missing one is an error** naming it and the file, never filled in by the code
-  - so a new version that adds a setting stops until it is added; the error and `doctor` name it, and the installer adds it
-- **`init` reads its own settings** from the shipped `config.toml` it copies
+  - so a new version that adds a setting stops until it is added; the error and `doctor` name it, and `init` adds it
+- **No user config is an error** naming `init`, which makes it from the shipped copy
+- **`init` reads its own settings** from the shipped files it copies
+
+The post office's:
 
 | Setting          | Meaning                                                            | Shipped as |
 | ---------------- | ------------------------------------------------------------------ | ---------- |
@@ -67,8 +74,14 @@ What fx-macromail does, as seen by whoever sends and reads mail with it.
 | `watch-interval` | how often `watch` looks for new mail, in seconds                   | 1          |
 | `watch-timeout`  | how long `watch` lets COMMAND run before stopping it, in seconds   | 30         |
 | `deadline`       | how long a one-shot command may run before it gives up, in seconds | 20         |
-| `log-level`      | the least important level logged                                   | `info`     |
-| `log-keep-days`  | how many days of log files are kept                                | 30         |
+
+The user's:
+
+| Setting          | Meaning                                                                               | Shipped as |
+| ---------------- | ------------------------------------------------------------------------------------- | ---------- |
+| `log-level`      | the least important level logged                                                      | `info`     |
+| `log-keep-days`  | how many days of log files are kept                                                   | 30         |
+| `log-keep-since` | optional: a date-time with offset; log files from then on are kept whatever their age | left out   |
 
 
 ## Addresses
@@ -292,7 +305,7 @@ Message text...
 
 - **`macromail doctor`** checks the post office and reports one line per finding (`ok:`, `warning:`, `error:`), changing nothing; exit 1 on any error
 - **What it checks:**
-  - `config.toml` can be read and has every setting
+  - the user's `config.toml` and the post office's can be read and have every setting
   - each mailbox has a valid `mailbox.toml`, and its folders exist and can be listed and written
   - each alias points to a registered address that is not an alias itself
   - no folder in `mailboxes/` is a stray: neither a mailbox nor on the way to one, and no part is reserved
@@ -302,7 +315,7 @@ Message text...
   - every message's envelope can be read
   - leftover part files from an interrupted write
   - the identity file in use, if any, names a registered address
-- **`macromail --check-data`** prints a JSON line `{"path": ..., "reason": ...}` for each file of the post office this version can't read, changing nothing
+- **`macromail --check-data`** prints a JSON line `{"path": ..., "reason": ...}` for each file of the post office, or the user's `config.toml`, this version can't read, changing nothing
   - exit 0 when there is none, 1 when it listed any, 2 when the check failed
 - **Neither stops at a bad identity file or bad settings:** those are what they report
 - **The mail commands refuse to start** when the caller's mailbox holds a file in another format, listing it as `--check-data` does
@@ -313,8 +326,9 @@ Message text...
 ## Logs
 
 - **Where:** `logs/` under `$XDG_STATE_HOME/fx-macromail/` (else `~/.local/state/fx-macromail/`)
-- **Files:** one per day, with `current.log` pointing to the newest; files older than `log-keep-days` are deleted
-- **The line format and rotation** are the suite's shared ones (fx-microprotocol's `docs/logging.md`), so the same tools read them
+- **Files:** one per day, with `current.log` pointing to the newest
+- **Old files are deleted** once older than `log-keep-days`, unless their day ends after `log-keep-since`
+- **The line format and rotation** are macromail's own: see the technical design's [Logging](technical-design.md#logging)
 - **Logged at info:** `init`, `register`, `alias`, each message sent (id, from, to, priority), `archive`, `keep`, and `watch` starting and stopping
 - **At debug:** presence changes, and each command `watch` runs
 - **Never logged:** a message's subject or body

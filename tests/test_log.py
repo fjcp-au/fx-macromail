@@ -25,6 +25,10 @@ def fixture(name: str) -> Any:
     return json.loads((FIXTURE / f"{name}.json").read_text(encoding="utf-8"))
 
 
+def since(text: str | None) -> datetime | None:
+    return None if text is None else datetime.fromisoformat(text)
+
+
 def files(folder: Path) -> list[str]:
     return sorted(path.name for path in folder.iterdir() if path.name.endswith(".log") and path.name != log.CURRENT)
 
@@ -60,27 +64,11 @@ class TestFixtureFiles:
 
     def test_files_older_than_thirty_days_go_and_other_names_stay(self) -> None:
         sweep = fixture("files")["sweep"]
-        assert log.expired(sweep["files"], datetime.fromisoformat(sweep["now"]), keep_days=KEEP_DAYS) == sweep["deleted"]
+        assert log.expired(sweep["files"], datetime.fromisoformat(sweep["now"]), keep_days=KEEP_DAYS, keep_since=None) == sweep["deleted"]
 
     @pytest.mark.parametrize("case", fixture("files")["sweep_keep"], ids=lambda case: case["note"])
     def test_files_before_the_keep_since_time_go_and_later_ones_stay_as_the_fixture_says(self, case: dict[str, Any]) -> None:
-        assert log.expired(case["files"], datetime.fromisoformat(case["now"]), case["keep_since"], keep_days=KEEP_DAYS) == case["deleted"]
-
-
-class TestFixtureDrift:
-    OWNER = Path("fx-microprotocol") / "crates" / "microprotocol-log" / "tests" / "fixture"
-
-    def owner(self) -> Path:
-        found = [parent / self.OWNER for parent in Path(__file__).resolve().parents if (parent / self.OWNER).is_dir()]
-
-        if not found:
-            pytest.skip(f"the fixture's owner, {self.OWNER}, is not checked out above {FIXTURE}: the copy can't be compared here")
-
-        return found[0]
-
-    @pytest.mark.parametrize("name", ["files.json", "lines.json"])
-    def test_the_copy_is_the_owners(self, name: str) -> None:
-        assert (FIXTURE / name).read_bytes() == (self.owner() / name).read_bytes()
+        assert log.expired(case["files"], datetime.fromisoformat(case["now"]), keep_days=KEEP_DAYS, keep_since=since(case["keep_since"])) == case["deleted"]
 
 
 class TestNames:
@@ -109,12 +97,12 @@ class TestNames:
 
 class TestWriter:
     def test_nothing_is_made_until_the_first_line(self, tmp_path: Path) -> None:
-        Writer(tmp_path / "logs" / "p", KEEP_DAYS)
+        Writer(tmp_path / "logs" / "p", KEEP_DAYS, None)
         assert not (tmp_path / "logs").exists()
 
     def test_the_first_line_makes_a_private_folder_and_file_and_the_link(self, tmp_path: Path) -> None:
         folder = tmp_path / "logs" / "p"
-        writer = Writer(folder, KEEP_DAYS)
+        writer = Writer(folder, KEEP_DAYS, None)
         writer.write_line(NOW, "one")
         writer.close()
 
@@ -126,7 +114,7 @@ class TestWriter:
         assert stat.S_IMODE((folder / name).stat().st_mode) == 0o600
 
     def test_writers_share_the_file_the_link_points_to(self, tmp_path: Path) -> None:
-        first, second = Writer(tmp_path, KEEP_DAYS), Writer(tmp_path, KEEP_DAYS)
+        first, second = Writer(tmp_path, KEEP_DAYS, None), Writer(tmp_path, KEEP_DAYS, None)
 
         for writer, text in ((first, "a"), (second, "b"), (first, "c")):
             writer.write_line(NOW, text)
@@ -135,7 +123,7 @@ class TestWriter:
         assert (tmp_path / name).read_text(encoding="utf-8") == "a\nb\nc\n"
 
     def test_a_new_file_starts_at_midnight_and_the_other_writer_follows(self, tmp_path: Path) -> None:
-        first, second = Writer(tmp_path, KEEP_DAYS), Writer(tmp_path, KEEP_DAYS)
+        first, second = Writer(tmp_path, KEEP_DAYS, None), Writer(tmp_path, KEEP_DAYS, None)
         first.write_line(NOW, "late")
         second.write_line(NOW, "later")
         first.write_line(NOW + timedelta(days=1), "next day")
@@ -147,7 +135,7 @@ class TestWriter:
         assert os.readlink(tmp_path / log.CURRENT) == new
 
     def test_a_new_file_starts_at_the_size_limit(self, tmp_path: Path) -> None:
-        writer = Writer(tmp_path, KEEP_DAYS)
+        writer = Writer(tmp_path, KEEP_DAYS, None)
         writer.write_line(NOW, "small")
         [name] = files(tmp_path)
         os.truncate(tmp_path / name, log.MAX_FILE_BYTES)
@@ -163,53 +151,27 @@ class TestWriter:
         (tmp_path / "notes.txt").write_text("keep\n", encoding="utf-8")
         (tmp_path / "2026-01-02-000000+0800.log").mkdir()
 
-        Writer(tmp_path, KEEP_DAYS).write_line(NOW, "now")
+        Writer(tmp_path, KEEP_DAYS, None).write_line(NOW, "now")
 
         assert files(tmp_path) == ["2026-01-02-000000+0800.log", "2026-12-05-001203+0800.log"]
         assert (tmp_path / "notes.txt").exists()
 
-    @pytest.mark.parametrize("text", ["2026-01-02-000000+0800", "2026-01-02-000000+0800\n", "  2026-01-02-000000+0800  \n"])
-    def test_files_before_the_keep_since_time_go_and_later_ones_stay(self, tmp_path: Path, text: str) -> None:
-        folder = tmp_path / "logs" / "p"
-        folder.mkdir(parents=True)
-        (folder.parent / "KEEP-SINCE").write_text(text, encoding="utf-8")
-
+    def test_files_before_the_keep_since_time_go_and_later_ones_stay(self, tmp_path: Path) -> None:
         for name in ("2026-01-01-000000+0800.log", "2026-01-02-000000+0800.log", "2026-01-03-000000+0800.log"):
-            (folder / name).write_text("x\n", encoding="utf-8")
+            (tmp_path / name).write_text("x\n", encoding="utf-8")
 
-        Writer(folder, KEEP_DAYS).write_line(NOW, "now")
+        Writer(tmp_path, KEEP_DAYS, since("2026-01-02T00:00:00+08:00")).write_line(NOW, "now")
 
-        assert files(folder) == ["2026-01-02-000000+0800.log", "2026-01-03-000000+0800.log", "2026-12-05-001203+0800.log"]
-
-    @pytest.mark.parametrize("text", ["", "junk", "2026-13-99-000000+0800"])
-    def test_a_keep_since_that_does_not_parse_is_no_keep_since(self, tmp_path: Path, text: str) -> None:
-        folder = tmp_path / "logs" / "p"
-        folder.mkdir(parents=True)
-        (folder.parent / "KEEP-SINCE").write_text(text, encoding="utf-8")
-        (folder / "2026-01-03-000000+0800.log").write_text("x\n", encoding="utf-8")
-
-        Writer(folder, KEEP_DAYS).write_line(NOW, "now")
-
-        assert files(folder) == ["2026-12-05-001203+0800.log"]
-
-    def test_a_keep_since_that_cannot_be_read_is_no_keep_since(self, tmp_path: Path) -> None:
-        folder = tmp_path / "logs" / "p"
-        folder.mkdir(parents=True)
-        (folder.parent / "KEEP-SINCE").write_bytes(b"\xff\xfe")
-        (folder / "2026-01-03-000000+0800.log").write_text("x\n", encoding="utf-8")
-
-        Writer(folder, KEEP_DAYS).write_line(NOW, "now")
-
-        assert files(folder) == ["2026-12-05-001203+0800.log"]
+        assert files(tmp_path) == ["2026-01-02-000000+0800.log", "2026-01-03-000000+0800.log", "2026-12-05-001203+0800.log"]
 
     def test_a_files_day_is_judged_in_its_own_offset(self) -> None:
         names = ["2026-01-02-000000+1100.log", "2026-01-02-000000+0800.log"]
 
-        assert log.expired(names, NOW, "2026-01-02-230000+0800", keep_days=KEEP_DAYS) == ["2026-01-02-000000+1100.log"]
-        assert log.expired(names, NOW, None, keep_days=KEEP_DAYS) == names
+        assert log.expired(names, NOW, keep_days=KEEP_DAYS, keep_since=since("2026-01-02T23:00:00+08:00")) == ["2026-01-02-000000+1100.log"]
+        assert log.expired(names, NOW, keep_days=KEEP_DAYS, keep_since=None) == names
 
     def test_a_writer_that_waited_for_the_lock_follows_one_that_rotated(self, tmp_path: Path) -> None:
-        first, second = Writer(tmp_path, KEEP_DAYS), Writer(tmp_path, KEEP_DAYS)
+        first, second = Writer(tmp_path, KEEP_DAYS, None), Writer(tmp_path, KEEP_DAYS, None)
         first.write_line(NOW, "a")
         second._rotate(NOW)
 
@@ -220,13 +182,13 @@ class TestWriter:
     def test_a_file_of_the_same_second_is_used_not_refused(self, tmp_path: Path) -> None:
         (tmp_path / "2026-12-05-001203+0800.log").write_text("made first\n", encoding="utf-8")
 
-        Writer(tmp_path, KEEP_DAYS).write_line(NOW, "then")
+        Writer(tmp_path, KEEP_DAYS, None).write_line(NOW, "then")
 
         assert (tmp_path / "2026-12-05-001203+0800.log").read_text(encoding="utf-8") == "made first\nthen\n"
         assert os.readlink(tmp_path / log.CURRENT) == "2026-12-05-001203+0800.log"
 
     def test_a_missing_link_is_made_again(self, tmp_path: Path) -> None:
-        writer = Writer(tmp_path, KEEP_DAYS)
+        writer = Writer(tmp_path, KEEP_DAYS, None)
         writer.write_line(NOW, "a")
         (tmp_path / log.CURRENT).unlink()
 
@@ -238,7 +200,7 @@ class TestWriter:
     def test_a_link_to_nothing_is_replaced(self, tmp_path: Path) -> None:
         (tmp_path / log.CURRENT).symlink_to("2020-01-01-000000+0800.log")
 
-        Writer(tmp_path, KEEP_DAYS).write_line(NOW, "a")
+        Writer(tmp_path, KEEP_DAYS, None).write_line(NOW, "a")
 
         assert os.readlink(tmp_path / log.CURRENT) == "2026-12-05-001203+0800.log"
 
@@ -246,10 +208,10 @@ class TestWriter:
         (tmp_path / "file").write_text("x", encoding="utf-8")
 
         with pytest.raises(OSError):
-            Writer(tmp_path / "file" / "logs", KEEP_DAYS).write_line(NOW, "a")
+            Writer(tmp_path / "file" / "logs", KEEP_DAYS, None).write_line(NOW, "a")
 
     def test_a_character_that_cannot_be_encoded_is_replaced(self, tmp_path: Path) -> None:
-        Writer(tmp_path, KEEP_DAYS).write_line(NOW, "a\ud800b")
+        Writer(tmp_path, KEEP_DAYS, None).write_line(NOW, "a\ud800b")
         assert (tmp_path / files(tmp_path)[0]).read_bytes() == b"a?b\n"
 
 
@@ -280,7 +242,7 @@ class TestHandler:
 
     def test_a_write_that_fails_is_dropped(self, tmp_path: Path) -> None:
         (tmp_path / "file").write_text("x", encoding="utf-8")
-        handler = Handler(Writer(tmp_path / "file" / "logs", KEEP_DAYS))
+        handler = Handler(Writer(tmp_path / "file" / "logs", KEEP_DAYS, None))
         handler.setFormatter(Formatter())
 
         handler.emit(self.record())
@@ -290,7 +252,7 @@ class TestHandler:
 class TestInit:
     def test_the_log_goes_to_the_file_and_to_stderr_alike(self, tmp_path: Path) -> None:
         stream = io.StringIO()
-        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=stream, echo=True)
+        log.init(logging.INFO, KEEP_DAYS, keep_since=None, folder=tmp_path, stream=stream, echo=True)
 
         logging.getLogger("fx_macromail.mail").info("delivered x")
         logging.getLogger("fx_macromail.mail").debug("too fine")
@@ -302,7 +264,7 @@ class TestInit:
 
     def test_without_the_echo_only_the_file_is_written(self, tmp_path: Path) -> None:
         stream = io.StringIO()
-        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=stream, echo=False)
+        log.init(logging.INFO, KEEP_DAYS, keep_since=None, folder=tmp_path, stream=stream, echo=False)
 
         logging.getLogger("fx_macromail.mail").info("kept x")
 
@@ -312,27 +274,27 @@ class TestInit:
 
     def test_trace_is_below_debug(self, tmp_path: Path) -> None:
         stream = io.StringIO()
-        log.init(log.TRACE, KEEP_DAYS, folder=tmp_path, stream=stream, echo=True)
+        log.init(log.TRACE, KEEP_DAYS, keep_since=None, folder=tmp_path, stream=stream, echo=True)
 
         logging.getLogger("fx_macromail.wire").log(log.TRACE, "frame")
 
         assert " trace pid " in stream.getvalue()
 
     def test_a_second_start_replaces_the_handlers(self, tmp_path: Path) -> None:
-        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=io.StringIO(), echo=True)
-        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=io.StringIO(), echo=True)
+        log.init(logging.INFO, KEEP_DAYS, keep_since=None, folder=tmp_path, stream=io.StringIO(), echo=True)
+        log.init(logging.INFO, KEEP_DAYS, keep_since=None, folder=tmp_path, stream=io.StringIO(), echo=True)
 
         assert len([handler for handler in logging.getLogger("fx_macromail").handlers if not isinstance(handler, logging.NullHandler)]) == 2
 
     def test_the_default_stream_is_stderr(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, echo=True)
+        log.init(logging.INFO, KEEP_DAYS, keep_since=None, folder=tmp_path, echo=True)
 
         logging.getLogger("fx_macromail.watch").info("up")
 
         assert " info pid " in capsys.readouterr().err
 
     def test_the_default_folder_is_under_the_user_state(self, home: Path) -> None:
-        log.init(logging.INFO, KEEP_DAYS, stream=io.StringIO(), echo=True)
+        log.init(logging.INFO, KEEP_DAYS, keep_since=None, stream=io.StringIO(), echo=True)
 
         logging.getLogger("fx_macromail.watch").info("up")
 

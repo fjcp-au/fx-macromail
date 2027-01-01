@@ -16,7 +16,7 @@ from typing          import Any
 
 from ._version   import __version__
 from .address    import AddressError, matches
-from .config     import ConfigError, Settings
+from .config     import CONFIG, ConfigError, LogSettings, Settings
 from .datacheck  import Report
 from .deadline   import deadline
 from .doctor     import Doctor, Level
@@ -26,11 +26,12 @@ from .identity   import IDENTITY_NAME, Identity, find
 from .log        import LEVELS, init as init_log, parse_level
 from .mail       import Listed, Mail, MailError, Options, Sent, parse_header
 from .mailbox    import Mailbox, MailboxError, alias, register
-from .postoffice import CONFIG, PostOffice, PostOfficeError
+from .postoffice import PostOffice, PostOfficeError
 from .presence   import Presence, PresenceError, State, set_presence
 from .templates  import shipped
 from .times      import TimeError, parse_when
 from .traffic    import Traffic, TrafficError, to_svg
+from .userconfig import init_user_config, log_settings, shipped_log_settings
 from .watch      import Watcher, WatchError, watch_lock
 
 
@@ -83,8 +84,9 @@ def run(args: Namespace) -> int:
 
     identity = None if args.command == "register" else Identity.locate(args.identity, Path.cwd())
     context  = Context(identity, PostOffice.locate(args.post_office, identity))
-    settings = _shipped_settings() if args.command == "init" else context.post_office.settings()
-    _start_log(args, settings, identity)
+    initial  = args.command == "init"
+    settings = _shipped_settings() if initial else context.post_office.settings()
+    _start_log(args, shipped_log_settings() if initial else log_settings(), identity)
 
     if args.command == "watch":
         return _watch(context, args)
@@ -115,10 +117,11 @@ def _command(context: Context, args: Namespace) -> int:
 def _init(context: Context, args: Namespace) -> int:
     office = context.post_office
 
-    for line in office.init():
+    for line in [*office.init(), *init_user_config()]:
         print(line, file=sys.stderr)
 
     office.settings()
+    log_settings()
     return EXIT_OK
 
 
@@ -309,7 +312,7 @@ def _examine(args: Namespace) -> int:
     settings = _shipped_settings()
     path     = args.identity or find(Path.cwd())
     identity = _identity_if_readable(path)
-    _start_log(args, settings, identity)
+    _start_log(args, shipped_log_settings(), identity)
 
     with deadline(settings.deadline):
         office = PostOffice.locate(args.post_office, identity)
@@ -418,13 +421,14 @@ def _write(output: str, text: str) -> None:
         replace_whole(text.encode(), Path(output))
 
 
-def _start_log(args: Namespace, settings: Settings, identity: Identity | None) -> None:
+def _start_log(args: Namespace, settings: LogSettings, identity: Identity | None) -> None:
     """
-    Logs at `--log-level`, else the settings' `log-level`, each line naming the caller's address when there is an identity.
+    Logs at `--log-level`, else the user's `log-level`, each line naming the caller's address when there is an identity.
     Only `watch` echoes its log to stderr: a one-shot command's stderr is for its errors and notes, which agents read.
     """
 
-    init_log(parse_level(args.log_level or settings.log_level), settings.log_keep_days, agent=None if identity is None else identity.address, echo=args.command == "watch")
+    level = parse_level(args.log_level or settings.level)
+    init_log(level, settings.keep_days, keep_since=settings.keep_since, agent=None if identity is None else identity.address, echo=args.command == "watch")
 
 
 def _shipped_settings() -> Settings:
@@ -443,7 +447,7 @@ def argument_parser() -> ArgumentParser:
     parser.add_argument("--check-data", action="store_true", help="print, as JSON lines of path and reason, each file of the post office this version can't read, then exit: 0 if there are none, 1 if there are, 2 if the check failed; it only reads")
 
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
-    commands.add_parser("init",      parents=[common], help="make the post office, or add the settings a new version needs to an existing one")
+    commands.add_parser("init",      parents=[common], help="make the post office and your user config, or add the settings a new version needs to existing ones")
     commands.add_parser("whoami",    parents=[common], help="print your address, your identity file, and the post office in use")
 
     register_ = commands.add_parser("register", parents=[common], help="register an address and write the identity file naming it")
@@ -518,7 +522,7 @@ def _common(default: str | None) -> ArgumentParser:
     common = ArgumentParser(add_help=False)
     common.add_argument("--post-office", type=_absolute, default=default, metavar="DIR",  help="the post office to use (default: the identity file's, else postoffice/ under the XDG data folder's fx-macromail/)")
     common.add_argument("--identity",    type=_absolute, default=default, metavar="FILE", help=f"the identity file (default: the first {IDENTITY_NAME} found walking up from the current folder; for register, {IDENTITY_NAME} here)")
-    common.add_argument("--log-level",   choices=list(LEVELS), default=default,           help="the least important line to log (default: the post office's log-level setting)")
+    common.add_argument("--log-level",   choices=list(LEVELS), default=default,           help="the least important line to log (default: the log-level setting of your user config)")
     return common
 
 

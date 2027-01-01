@@ -1,5 +1,5 @@
 """
-Shared fixtures: a home folder of the tests' own with no XDG folders set, Melbourne as the local time zone, a ready post office,
+Shared fixtures: a home folder of the tests' own with no XDG folders set and the shipped user config in place, Melbourne as the local time zone, a ready post office,
 and the package's log handlers removed after each test.
 """
 
@@ -14,6 +14,7 @@ import pytest
 
 from fx_macromail.log        import PACKAGE
 from fx_macromail.postoffice import PostOffice, Source
+from fx_macromail.userconfig import init_user_config
 
 
 @pytest.fixture(autouse=True)
@@ -22,7 +23,9 @@ def home(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: 
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.chdir(tmp_path)
+    init_user_config()
     return home
 
 

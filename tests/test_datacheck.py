@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from fx_macromail.config     import user_config_path
 from fx_macromail.datacheck  import Finding, Report
 from fx_macromail.mail       import Mail
 from fx_macromail.postoffice import PostOffice
@@ -44,14 +45,14 @@ class TestOfOffice:
     def test_each_file_in_another_format_is_a_finding(self, office: PostOffice, me: Mail, you: Mail, tmp_path: Path) -> None:
         sent = me.send("fx/you", HELLO)
 
-        for path in (office.config_path, you.mailbox.registration_path, you.mailbox.presence_path, identity := tmp_path / "identity"):
+        for path in (user_config_path(), office.config_path, you.mailbox.registration_path, you.mailbox.presence_path, identity := tmp_path / "identity"):
             path.write_text(OLD, encoding="utf-8")
 
         (me.mailbox.sent / f"{sent.id}.md").write_text("no envelope\n", encoding="utf-8")
         report = Report.of_office(office, identity)
 
-        assert paths(report) == [office.config_path, me.mailbox.sent / f"{sent.id}.md", you.mailbox.registration_path, you.mailbox.presence_path, identity]
-        assert report.findings[1].reason.startswith("not a message this version reads: ")
+        assert paths(report) == [user_config_path(), office.config_path, me.mailbox.sent / f"{sent.id}.md", you.mailbox.registration_path, you.mailbox.presence_path, identity]
+        assert report.findings[2].reason.startswith("not a message this version reads: ")
         assert report.unreadable == []
 
     def test_what_cant_be_opened_is_unreadable_and_what_isnt_there_is_skipped(self, office: PostOffice, me: Mail, you: Mail) -> None:
@@ -86,7 +87,8 @@ class TestOfOffice:
 
         assert Report.of_office(office, None) == Report()
 
-    def test_no_post_office_has_nothing_to_find(self, tmp_path: Path) -> None:
+    def test_no_post_office_and_no_user_config_have_nothing_to_find(self, tmp_path: Path) -> None:
+        user_config_path().unlink()
         assert Report.of_office(PostOffice.locate(tmp_path / "none", None), tmp_path / "missing") == Report()
 
 

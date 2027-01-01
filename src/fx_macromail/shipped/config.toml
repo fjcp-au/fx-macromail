@@ -15,9 +15,3 @@ watch-timeout = 30
 
 # How long a one-shot command run with stdin not a terminal may take before it gives up, writing deadline.log, in seconds.
 deadline = 20
-
-# The least important level logged: trace, debug, info, warning, error or critical.
-log-level = "info"
-
-# How many days of log files are kept.
-log-keep-days = 30

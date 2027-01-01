@@ -1,5 +1,5 @@
 """
-`--check-data`: which of the post office's files are not in the format this version reads. It only reads; the installer archives what it lists
+`--check-data`: which of the post office's files, and the user's config, are not in the format this version reads. It only reads; the installer archives what it lists
 (fx-agents-arch's docs/fresh-install-design.md).
 """
 
@@ -11,7 +11,7 @@ from dataclasses     import dataclass, field
 from pathlib         import Path
 from typing          import Self
 
-from .config     import ConfigError, IdentityFile, Registration, Settings
+from .config     import ConfigError, IdentityFile, LogSettings, Registration, Settings, user_config_path
 from .envelope   import Envelope, EnvelopeError
 from .files      import is_message
 from .mailbox    import MAIL_FOLDERS, Mailbox
@@ -44,10 +44,11 @@ class Report:
     @classmethod
     def of_office(cls, office: PostOffice, identity: Path | None) -> Self:
         """
-        The settings, every registration and presence file and every message of the post office, and the identity file in use.
+        The settings, every registration and presence file and every message of the post office, the identity file in use, and the user's config if there is one.
         """
 
         report = cls()
+        report._parse(user_config_path(), LogSettings.from_path)
         report._parse(office.config_path, Settings.from_path)
 
         for mailbox in office.all_mailboxes():

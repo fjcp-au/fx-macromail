@@ -60,7 +60,7 @@ class TestRead:
 
 class TestSettings:
     def test_the_shipped_settings_are_read(self) -> None:
-        assert Settings.from_text(SHIPPED, SOURCE) == Settings(thread_limit=30, watch_interval=1.0, watch_timeout=30.0, deadline=20.0, log_level="info", log_keep_days=30)
+        assert Settings.from_text(SHIPPED, SOURCE) == Settings(thread_limit=30, watch_interval=1.0, watch_timeout=30.0, deadline=20.0)
 
     def test_seconds_may_be_fractions(self) -> None:
         assert Settings.from_text(settings_text(watch_interval="0.5"), SOURCE).watch_interval == 0.5
@@ -69,7 +69,7 @@ class TestSettings:
         (path := tmp_path / "config.toml").write_text(SHIPPED, encoding="utf-8")
         assert Settings.from_path(path).thread_limit == 30
 
-    @pytest.mark.parametrize("key", ["thread_limit", "watch_interval", "watch_timeout", "deadline", "log_level", "log_keep_days"])
+    @pytest.mark.parametrize("key", ["thread_limit", "watch_interval", "watch_timeout", "deadline"])
     def test_every_setting_is_required(self, key: str) -> None:
         with pytest.raises(ConfigError, match=f"the setting '{key.replace('_', '-')}' is missing"):
             Settings.from_text(settings_text(**{key: None}), SOURCE)
@@ -82,9 +82,6 @@ class TestSettings:
         ("watch_interval", '"1"',  "is not a number"),
         ("watch_interval", "true", "is not a number"),
         ("deadline",       "-1",   "must be more than 0"),
-        ("log_level",      "3",    "is not a string"),
-        ("log_level",      '"loud"', "not one of"),
-        ("log_keep_days",  "0",    "must be more than 0"),
     ])
     def test_a_bad_value_is_refused(self, key: str, value: str, message: str) -> None:
         with pytest.raises(ConfigError, match=message):

@@ -23,7 +23,9 @@ How standalone fx-macromail works inside.
 | `__main__.py`   | the CLI: parsing, the startup data check, exit codes                                                                                         | rewritten                                   |
 | `deadline.py`   | the one-shot commands' deadline: the timer, and the stacks written to `deadline.log` on expiry                                               | moved out of `__main__.py`                  |
 | `postoffice.py` | `PostOffice`: finding it (`--post-office`, the identity file, the XDG default), `init`, its settings, mailboxes by address, the mailbox walk | new                                         |
-| `config.py`     | the file formats: the post office's settings, `mailbox.toml`, `presence.toml`, the identity file; reading and checking each                  | rewritten                                   |
+| `config.py`     | the file formats: the post office's settings, the user's log settings, `mailbox.toml`, the identity file; reading and checking each          | rewritten                                   |
+| `install.py`    | making a config file from its shipped copy, or appending the settings it lacks: the post office's and the user's alike                       | new, moved out of `postoffice.py`           |
+| `userconfig.py` | the user's `config.toml`: its log settings, the shipped ones, and `init` making or upgrading it                                              | new                                         |
 | `address.py`    | validating an address, its folder path, reserved parts, shell-style matching                                                                 | new, replacing `addresses.py`               |
 | `identity.py`   | `Identity`: reading, writing and finding the identity file                                                                                   | new                                         |
 | `mailbox.py`    | `Mailbox`: registration, aliases, its folders, the inbox lock                                                                                | new, replacing `microbox.py`                |
@@ -36,9 +38,9 @@ How standalone fx-macromail works inside.
 | `doctor.py`     | the `doctor` checks over the post office                                                                                                     | rewritten                                   |
 | `datacheck.py`  | `--check-data` and the startup refusal                                                                                                       | rewritten                                   |
 | `files.py`      | `link_new()` (written whole, never overwritten), `replace_whole()`, `is_message()`                                                           | kept                                        |
-| `log.py`        | the suite's plain log                                                                                                                        | kept, its folder changed                    |
+| `log.py`        | macromail's plain log                                                                                                                        | kept, its folder and settings changed       |
 | `templates.py`  | reading shipped files and filling placeholders                                                                                               | kept                                        |
-| `shipped/`      | `config.toml` (the post office's settings), `skill/SKILL.md`                                                                                 | rewritten                                   |
+| `shipped/`      | `config.toml` (the post office's settings), `user-config.toml` (the user's), `skill/SKILL.md`                                                | rewritten                                   |
 
 - **Removed:** `settings.py`, `macrospace.py`, `discovery.py`, `microbox.py`, `box.py`, `routing.py`, `deliverer.py`, `scanner.py`, `runner.py`, `protocol.py`, `confined.py`, `tomltext.py`, `addresses.py`
 - **Also removed:** `docs/protocol-fixtures.jsonl` and `examples/`, which are in the old format
@@ -52,13 +54,15 @@ How standalone fx-macromail works inside.
 | File                     | `format`                  | Other keys                                                                        |
 | ------------------------ | ------------------------- | --------------------------------------------------------------------------------- |
 | `postoffice/config.toml` | `fx-macromail-postoffice` | the settings in the functional design's [Settings](functional-design.md#settings) |
+| the user's `config.toml` | `fx-macromail-user`       | the settings in the functional design's [Settings](functional-design.md#settings) |
 | `mailbox.toml`           | `fx-macromail-mailbox`    | `address`, `registered` (date-time with offset), `alias-of` (only on an alias)    |
 | `presence.toml`          | `fx-macromail-presence`   | `state`, `since`, `until` (date-times with offset)                                |
 | the identity file        | `fx-macromail-identity`   | `address`, `post-office` (optional, an absolute path)                             |
 
 - **All are version 1**
 - **The settings are all required:** `config.load()` raises a `ConfigError` naming the missing key and the file
-- **The code has no defaults:** `init` loads the shipped `config.toml` through the same `config.load()`, before the post office exists
+- **The code has no defaults:** `init` loads each shipped file through the same reader, before it copies it
+- **`log-keep-since` is optional,** not defaulted: left out, no files are held past `log-keep-days`
 - **`files.link_new()`** writes a file that must not exist yet: `mailbox.toml`, the identity file, messages
 - **`files.replace_whole()`** writes one that replaces an old one: `presence.toml`, a message marked kept
 - **Both** write a dot-named part file, `fsync` it, then link or rename it into place
@@ -75,6 +79,9 @@ How standalone fx-macromail works inside.
   - it appends the shipped line, as text, since the standard library can't write TOML
   - it reports each on stderr and changes nothing else
   - so the installer only ever runs `init`, for a new install or an upgrade
+- **`init` does the same for the user's `config.toml`,** through the same `install.install()`
+  - an XDG_CONFIG_HOME that is not absolute counts as unset
+  - a commented line in a shipped file is no setting, so the optional `log-keep-since` is never appended
 - **`watch.lock`** in the post office is held by the running `watch` (see [Watching](#watching))
 
 
@@ -204,10 +211,13 @@ How standalone fx-macromail works inside.
 
 ## Logging
 
-- **`log.py` is kept,** with the same line format, file names and rotation (fx-microprotocol's `docs/logging.md`)
-  - it takes its days kept from `log-keep-days`
-  - it still reads `KEEP-SINCE` from the folder above its own, now `fx-macromail/KEEP-SINCE`
-  - the fixture copy in `tests/fixtures/log/` stays byte-identical to fx-microprotocol's
+- **`log.py` is macromail's own:** its line format, file names and rotation started as the suite's (fx-microprotocol's `docs/logging.md`), and no longer track it
+  - the line: local time with offset, level, `pid N`, `agent ADDRESS` when known, the module, then the text; a line over 64 KiB is cut
+  - the files: one per day, named for its first line's time, a new one at local midnight or 10 MiB, with `current.log` linked to the newest
+  - writers share the folder under a lock file, so `watch` and one-shot commands write the same files
+  - `tests/fixtures/log/` holds the examples the tests check against
+- **Old files:** the writer that starts a new file deletes those older than `log-keep-days`, unless their day ends after `log-keep-since`
+  - both come from the user's `config.toml`, read once at the start
 - **The folder:** in the functional design's [Logs](functional-design.md#logs)
 - **Every command logs,** since under MICA they run through safe scripts outside the sandbox
   - the line's agent field is the caller's address
@@ -218,9 +228,9 @@ How standalone fx-macromail works inside.
   - on expiry it appends every thread's stack to `deadline.log` in the log folder and exits 1
   - if that can't be opened, the stacks go to stderr
   - a failure to record still exits 1
-- **Whose settings:** `init`, `doctor` and `--check-data` take the log and deadline settings from the shipped `config.toml`
-  - the post office's may not exist, or may be what is being checked
-  - every other command takes the post office's
+- **Whose settings:** `init`, `doctor` and `--check-data` take the log settings from the shipped `user-config.toml` and the deadline from the shipped `config.toml`
+  - the files may not exist, or may be what is being checked
+  - every other command takes the user's log settings and the post office's deadline
 
 
 ## Traffic
@@ -251,7 +261,7 @@ How standalone fx-macromail works inside.
 
 ## Data checks
 
-- **`--check-data`** reads the post office's `config.toml`, every `mailbox.toml` and `presence.toml`, the identity file in use, and every message's envelope
+- **`--check-data`** reads the user's `config.toml`, the post office's, every `mailbox.toml` and `presence.toml`, the identity file in use, and every message's envelope
   - it prints a JSON line for each in another format, and exits 2 if it couldn't open one
   - each file is opened before it is parsed, so one it can't open is told apart from one in another format
 - **`doctor` and `--check-data`** start on neither the identity file nor the settings, which are what they check
@@ -274,6 +284,6 @@ How standalone fx-macromail works inside.
 ## Tests
 
 - **Hermetic:** each test gets its own post office under a temporary folder, through `--post-office`, and its own identity files
-  - `XDG_DATA_HOME` and `XDG_STATE_HOME` point at temporary folders too
+  - `HOME` is a temporary folder with no XDG variables set, and holds the shipped user config
 - **Gated at 100% coverage,** as today
 - **The harness patch** in `tests/conftest.py` (`routing.ask_mica`) goes with `routing.py`

@@ -9,12 +9,14 @@ import signal
 
 from collections.abc import Iterator
 from contextlib      import contextmanager
+from datetime        import datetime
 from pathlib         import Path
 
 import pytest
 
 from fx_macromail            import __main__ as cli
 from fx_macromail.__main__   import main
+from fx_macromail.config     import user_config_path
 from fx_macromail.log        import CURRENT, logs_folder
 from fx_macromail.identity   import IDENTITY_NAME
 from fx_macromail.mailbox    import Mailbox
@@ -65,6 +67,13 @@ class TestInit:
         assert main(["--post-office", str(tmp_path / "po"), "init"]) == 0
         assert f"made the post office {tmp_path / 'po'}" in capsys.readouterr().err
         assert (tmp_path / "po" / "config.toml").read_text(encoding="utf-8") == shipped("config.toml")
+
+    def test_it_makes_the_user_config_too(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        user_config_path().unlink()
+
+        assert main(["init", "--post-office", str(tmp_path / "po")]) == 0
+        assert f"made the user config {user_config_path()}" in capsys.readouterr().err
+        assert user_config_path().read_text(encoding="utf-8") == shipped("user-config.toml")
 
     def test_it_makes_the_default_one(self, home: Path) -> None:
         assert main(["init"]) == 0
@@ -463,6 +472,22 @@ class TestDeadlineAndLog:
             as_(registered, *command)
 
         assert echoes == [echo]
+
+    def test_a_command_without_a_user_config_is_refused_naming_init(self, registered: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        user_config_path().unlink()
+
+        assert as_(registered, "check") == 1
+        assert f"no user config {user_config_path()}: run `macromail init` to make it" in capsys.readouterr().err
+
+    def test_the_users_log_settings_reach_the_log(self, registered: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        path = user_config_path()
+        path.write_text(path.read_text(encoding="utf-8").replace("log-keep-days = 30", "log-keep-days = 9") + "log-keep-since = 2027-01-02T09:30:00+11:00\n", encoding="utf-8")
+        calls: list[tuple[int, datetime | None]] = []
+        monkeypatch.setattr(cli, "init_log", lambda _, keep_days, *, keep_since, **__: calls.append((keep_days, keep_since)))
+
+        as_(registered, "check")
+
+        assert calls == [(9, datetime.fromisoformat("2027-01-02T09:30:00+11:00"))]
 
 
 class TestWatch:

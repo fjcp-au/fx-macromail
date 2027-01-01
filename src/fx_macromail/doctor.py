@@ -1,5 +1,5 @@
 """
-`doctor`: the post office's settings, its mailboxes and aliases, stray folders, presence files, messages, part files and the identity file in use, reported rather than acted on.
+`doctor`: the user's config, the post office's settings, its mailboxes and aliases, stray folders, presence files, messages, part files and the identity file in use, reported rather than acted on.
 Each check carries on past the problems it finds, so one run shows everything it can; nothing is created or changed.
 """
 
@@ -12,13 +12,14 @@ from pathlib         import Path
 from typing          import Self
 
 from .address    import PART, RESERVED
-from .config     import ConfigError
+from .config     import ConfigError, user_config_path
 from .envelope   import Envelope, EnvelopeError
 from .files      import is_message
 from .identity   import Identity
 from .mailbox    import MAIL_FOLDERS, REGISTRATION, Mailbox, MailboxError
 from .postoffice import PostOffice, PostOfficeError
 from .presence   import Presence
+from .userconfig import log_settings
 
 
 PART_SUFFIX = ".part"
@@ -60,6 +61,8 @@ class Doctor:
     identity: Path | None
 
     def examine(self) -> Iterator[Finding]:
+        yield _user_config()
+
         if not self.office.mailboxes.is_dir():
             yield Finding.error(f"{self.office.root} is not a post office: run `macromail init` to make one")
             return
@@ -171,6 +174,16 @@ class Doctor:
             yield Finding.warning(f"the identity file {self.identity} names the post office {identity.post_office}, not {self.office.root}")
 
         yield Finding.ok(f"the identity file {self.identity}: {identity.address}")
+
+
+def _user_config() -> Finding:
+    try:
+        log_settings()
+
+    except ConfigError as error:
+        return Finding.error(str(error))
+
+    return Finding.ok(f"{user_config_path()}: every setting is there")
 
 
 def _folders(mailbox: Mailbox) -> Iterator[Finding]:

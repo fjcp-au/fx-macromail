@@ -1,5 +1,5 @@
 """
-The doctor: a sound post office, then each thing it reports, from the settings to the identity file in use.
+The doctor: a sound post office, then each thing it reports, from the user's config and the settings to the identity file in use.
 """
 
 from datetime import UTC, datetime
@@ -7,7 +7,7 @@ from pathlib  import Path
 
 import pytest
 
-from fx_macromail.config     import Registration
+from fx_macromail.config     import Registration, user_config_path
 from fx_macromail.doctor     import Doctor, Finding, Level
 from fx_macromail.identity   import Identity
 from fx_macromail.mail       import Mail
@@ -53,17 +53,28 @@ class TestSound:
         findings = examined(office)
 
         assert of_level(findings, Level.OK) == [
+            f"{user_config_path()}: every setting is there",
             f"{office.config_path}: every setting is there",
             "fx/boss: an alias of fx/me",
             "fx/me: registered, with its folders and mail in order",
             "fx/you: registered, with its folders and mail in order",
             "no identity file is in use",
         ]
-        assert len(findings) == 5
+        assert len(findings) == 6
 
     def test_a_folder_that_is_no_post_office_is_the_only_finding(self, tmp_path: Path) -> None:
         office = PostOffice.locate(tmp_path / "none", None)
         assert of_level(examined(office), Level.ERROR) == [f"{office.root} is not a post office: run `macromail init` to make one"]
+
+
+class TestUserConfig:
+    def test_no_user_config_is_an_error_naming_init(self, office: PostOffice) -> None:
+        user_config_path().unlink()
+        assert of_level(examined(office), Level.ERROR) == [f"no user config {user_config_path()}: run `macromail init` to make it"]
+
+    def test_a_bad_user_setting_is_an_error(self, office: PostOffice) -> None:
+        user_config_path().write_text(user_config_path().read_text(encoding="utf-8").replace("log-keep-days = 30", "log-keep-days = 0"), encoding="utf-8")
+        assert of_level(examined(office), Level.ERROR) == [f"{user_config_path()}: 'log-keep-days' must be more than 0"]
 
 
 class TestSettingsAndMailboxes:

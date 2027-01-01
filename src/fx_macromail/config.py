@@ -1,8 +1,9 @@
 """
-The TOML files macromail owns: the post office's settings, a mailbox's registration and the identity file, and the helpers `presence.py` reads its file with.
+The TOML files macromail owns: the post office's settings, the user's log settings, a mailbox's registration and the identity file, and the helpers `presence.py` reads its file with.
 """
 
 import json
+import os
 import tomllib
 
 from dataclasses import dataclass
@@ -21,6 +22,9 @@ VERSION           = 1
 POSTOFFICE_FORMAT = "fx-macromail-postoffice"
 MAILBOX_FORMAT    = "fx-macromail-mailbox"
 IDENTITY_FORMAT   = "fx-macromail-identity"
+USER_FORMAT       = "fx-macromail-user"
+CONFIG            = "config.toml"
+USER_CONFIG       = "user-config.toml"
 
 
 class ConfigError(Exception): ...  # pragma: no branch
@@ -112,8 +116,6 @@ class Settings:
     watch_interval: Seconds
     watch_timeout:  Seconds
     deadline:       Seconds
-    log_level:      str
-    log_keep_days:  Days
 
     @classmethod
     def from_path(cls, path: Path) -> Self:
@@ -125,19 +127,57 @@ class Settings:
 
     @classmethod
     def from_table(cls, table: dict[str, Any], source: Path) -> Self:
-        log_level = required(table, "log-level", str, source)
+        return cls(
+            thread_limit   = positive(required(table, "thread-limit", int, source), "thread-limit",   source),
+            watch_interval = positive(seconds(table,  "watch-interval",     source), "watch-interval", source),
+            watch_timeout  = positive(seconds(table,  "watch-timeout",      source), "watch-timeout",  source),
+            deadline       = positive(seconds(table,  "deadline",           source), "deadline",       source),
+        )
 
-        if log_level not in LEVELS:
-            raise ConfigError(f"{source}: 'log-level' is {log_level!r}, not one of {', '.join(LEVELS)}")
+
+@dataclass(frozen=True)
+class LogSettings:
+    """
+    The user's log settings, from their own `config.toml`: there is one log folder per user, whatever post office a command uses.
+    Log files from `keep_since` on are kept whatever their age; with none, only `keep_days` counts.
+    """
+
+    level:      str
+    keep_days:  Days
+    keep_since: datetime | None
+
+    @classmethod
+    def from_path(cls, path: Path) -> Self:
+        return cls.from_table(read(path, USER_FORMAT), path)
+
+    @classmethod
+    def from_text(cls, text: str, source: Path) -> Self:
+        return cls.from_table(checked(tomllib.loads(text), source, USER_FORMAT), source)
+
+    @classmethod
+    def from_table(cls, table: dict[str, Any], source: Path) -> Self:
+        level = required(table, "log-level", str, source)
+
+        if level not in LEVELS:
+            raise ConfigError(f"{source}: 'log-level' is {level!r}, not one of {', '.join(LEVELS)}")
+
+        since = optional(table, "log-keep-since", datetime, source)
 
         return cls(
-            thread_limit   = positive(required(table, "thread-limit",  int, source), "thread-limit",   source),
-            watch_interval = positive(seconds(table,  "watch-interval",      source), "watch-interval", source),
-            watch_timeout  = positive(seconds(table,  "watch-timeout",       source), "watch-timeout",  source),
-            deadline       = positive(seconds(table,  "deadline",            source), "deadline",       source),
-            log_level      = log_level,
-            log_keep_days  = positive(required(table, "log-keep-days", int, source), "log-keep-days",  source),
+            level      = level,
+            keep_days  = positive(required(table, "log-keep-days", int, source), "log-keep-days", source),
+            keep_since = None if since is None else aware(since, "log-keep-since", source),
         )
+
+
+def user_config_path() -> Path:
+    """
+    `config.toml` in the XDG config folder's `fx-macromail/`; a relative XDG_CONFIG_HOME is ignored, as the XDG spec says.
+    """
+
+    config = os.environ.get("XDG_CONFIG_HOME", "")
+    base   = Path(config) if Path(config).is_absolute() else Path.home() / ".config"
+    return base / "fx-macromail" / CONFIG
 
 
 @dataclass(frozen=True)
