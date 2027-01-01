@@ -14,3 +14,4 @@ README, the --skill text, the shipped config.toml, and the release in the changi
 ## Plan
 
 - 2027-01-02 10:47:50+11:00: Felix 2027-01-02 10:46: ship now (option 1 of 3), knowing agent mail under MICA breaks until 000011-000013 land. main merged into standalone; no src/tests change since the reviewed and tested 0792a10, and 478 tests pass on the merge
+- 2027-01-02 10:51:02+11:00: Shipped 2027-01-02: v4.0.0 tagged at 31b549f, origin main fast-forwarded to it, published (wheel and SHA256SUMS, with gh: publish-release can't find macrolog items), installed over 3.21.0. poe release-assets fails in the sandbox (it can't unpack the agent folders), so the wheel was built from the worktree at the tag
