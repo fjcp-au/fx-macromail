@@ -290,7 +290,7 @@ class TestHandler:
 class TestInit:
     def test_the_log_goes_to_the_file_and_to_stderr_alike(self, tmp_path: Path) -> None:
         stream = io.StringIO()
-        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=stream)
+        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=stream, echo=True)
 
         logging.getLogger("fx_macromail.mail").info("delivered x")
         logging.getLogger("fx_macromail.mail").debug("too fine")
@@ -312,27 +312,27 @@ class TestInit:
 
     def test_trace_is_below_debug(self, tmp_path: Path) -> None:
         stream = io.StringIO()
-        log.init(log.TRACE, KEEP_DAYS, folder=tmp_path, stream=stream)
+        log.init(log.TRACE, KEEP_DAYS, folder=tmp_path, stream=stream, echo=True)
 
         logging.getLogger("fx_macromail.wire").log(log.TRACE, "frame")
 
         assert " trace pid " in stream.getvalue()
 
     def test_a_second_start_replaces_the_handlers(self, tmp_path: Path) -> None:
-        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=io.StringIO())
-        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=io.StringIO())
+        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=io.StringIO(), echo=True)
+        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=io.StringIO(), echo=True)
 
         assert len([handler for handler in logging.getLogger("fx_macromail").handlers if not isinstance(handler, logging.NullHandler)]) == 2
 
     def test_the_default_stream_is_stderr(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path)
+        log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, echo=True)
 
         logging.getLogger("fx_macromail.watch").info("up")
 
         assert " info pid " in capsys.readouterr().err
 
     def test_the_default_folder_is_under_the_user_state(self, home: Path) -> None:
-        log.init(logging.INFO, KEEP_DAYS, stream=io.StringIO())
+        log.init(logging.INFO, KEEP_DAYS, stream=io.StringIO(), echo=True)
 
         logging.getLogger("fx_macromail.watch").info("up")
 

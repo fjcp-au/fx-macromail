@@ -117,9 +117,10 @@ def logs_folder() -> Path:
     return base / PROGRAM / "logs"
 
 
-def init(level: int, keep_days: Days, *, folder: Path | None = None, agent: str | None = None, stream: TextIO | None = None, echo: bool = True) -> None:
+def init(level: int, keep_days: Days, *, echo: bool, folder: Path | None = None, agent: str | None = None, stream: TextIO | None = None) -> None:
     """
-    Sends the package's log to its file and, unless `echo` is false, to stderr, each line the same; any handlers a former call set are replaced.
+    Sends the package's log to its file and, when `echo` is true, to stderr, each line the same; any handlers a former call set are replaced.
+    `echo` has no default, so each caller chooses.
     """
 
     logger = logging.getLogger(PACKAGE)
