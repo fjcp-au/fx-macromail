@@ -6,6 +6,7 @@ import fcntl
 import logging
 import os
 import shlex
+import signal
 import subprocess
 
 from collections.abc import Iterator
@@ -45,6 +46,7 @@ class Watcher:
     command:  list[str]
     settings: Settings
     seen:     dict[Address, set[str]] = field(default_factory=dict)
+    failing:  set[Address]            = field(default_factory=set)
 
     @classmethod
     def from_command(cls, office: PostOffice, command: str, settings: Settings) -> Self:
@@ -74,6 +76,7 @@ class Watcher:
     def arrivals(self) -> list[Arrival]:
         """
         One pass: each message not seen in the last one, never a kept one, critical first, then urgent, then normal, oldest first within each.
+        An inbox that can't be listed keeps what was seen in it, so its old mail isn't new when it can be listed again.
         """
 
         seen:     dict[Address, set[str]] = {}
@@ -83,9 +86,13 @@ class Watcher:
             if not mailbox.inbox.is_dir():
                 continue
 
-            waiting               = _messages(mailbox.inbox)
+            before = self.seen.get(mailbox.address, set())
+
+            if (waiting := self._messages(mailbox.address, mailbox.inbox)) is None:
+                seen[mailbox.address] = before
+                continue
+
             seen[mailbox.address] = set(waiting)
-            before                = self.seen.get(mailbox.address, set())
             arrivals             += [arrival for id, path in waiting.items() if id not in before and (arrival := _arrival(mailbox.address, id, path)) is not None]
 
         self.seen = seen
@@ -94,20 +101,49 @@ class Watcher:
     def run(self, arrival: Arrival) -> None:
         """
         Runs the command for one message; a failure is logged, never retried, since the agent finds the message at its next check.
+        The command runs in a session of its own, so a timeout stops every process it started, not only itself.
         """
 
         argv = [*self.command, arrival.address, arrival.id, arrival.priority, str(arrival.path)]
         logger.debug("running %s", shlex.join(argv))
 
         try:
-            if (code := subprocess.run(argv, stdin=subprocess.DEVNULL, timeout=self.settings.watch_timeout, check=False).returncode) != 0:
-                logger.warning("the command for %s in %s exited %d", arrival.id, arrival.address, code)
-
-        except subprocess.TimeoutExpired:
-            logger.warning("the command for %s in %s ran past %ss and was stopped", arrival.id, arrival.address, self.settings.watch_timeout)
+            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, start_new_session=True)
 
         except OSError as error:
             logger.warning("the command for %s in %s can't be run: %s", arrival.id, arrival.address, error)
+            return
+
+        try:
+            if (code := process.wait(timeout=self.settings.watch_timeout)) != 0:
+                logger.warning("the command for %s in %s exited %d", arrival.id, arrival.address, code)
+
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            logger.warning("the command for %s in %s ran past %ss and was stopped", arrival.id, arrival.address, self.settings.watch_timeout)
+
+    def _messages(self, address: Address, inbox: Path) -> dict[str, Path] | None:
+        """
+        The messages in `inbox` by id, or None when it can't be listed: warned once when it starts failing, and noted when it recovers.
+        """
+
+        try:
+            with os.scandir(inbox) as entries:
+                messages = {entry.name.removesuffix(MESSAGE_SUFFIX): Path(entry.path) for entry in entries if is_message(entry)}
+
+        except OSError as error:
+            if address not in self.failing:
+                logger.warning("%s can't be listed: %s", inbox, error)
+                self.failing.add(address)
+
+            return None
+
+        if address in self.failing:
+            logger.info("%s can be listed again", inbox)
+            self.failing.discard(address)
+
+        return messages
 
 
 @contextmanager
@@ -129,16 +165,6 @@ def watch_lock(office: PostOffice) -> Iterator[None]:
 
     finally:
         os.close(descriptor)
-
-
-def _messages(inbox: Path) -> dict[str, Path]:
-    try:
-        with os.scandir(inbox) as entries:
-            return {entry.name.removesuffix(MESSAGE_SUFFIX): Path(entry.path) for entry in entries if is_message(entry)}
-
-    except OSError as error:
-        logger.warning("%s can't be listed: %s", inbox, error)
-        return {}
 
 
 def _arrival(address: Address, id: str, path: Path) -> Arrival | None:

@@ -7,6 +7,7 @@ import os
 import shlex
 import sys
 import threading
+import time
 
 from collections.abc import Callable, Iterator
 from dataclasses     import replace
@@ -96,19 +97,29 @@ class TestArrivals:
         sent  = me.send("fx/later", HELLO)
         assert [(arrival.address, arrival.id) for arrival in watch.arrivals()] == [(later.mailbox.address, sent.id)]
 
-    def test_an_inbox_that_cant_be_listed_is_logged_and_skipped(self, office: PostOffice, you: Mail, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
-        real = os.scandir
+    def test_an_inbox_that_cant_be_listed_keeps_what_was_seen_and_warns_once(self, office: PostOffice, me: Mail, you: Mail, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+        caplog.set_level(logging.INFO)
+        me.send("fx/you", HELLO)
+        watch   = watcher(office, "true")
+        real    = os.scandir
+        refused = True
 
         def refusing(path: Path) -> Iterator[os.DirEntry[str]]:
-            if Path(path) == you.mailbox.inbox:
+            if refused and Path(path) == you.mailbox.inbox:
                 raise PermissionError(path)
 
             return real(path)
 
-        monkeypatch.setattr("os.scandir", refusing)
+        assert len(watch.arrivals()) == 1
 
-        assert watcher(office, "true").arrivals() == []
-        assert "can't be listed" in caplog.text
+        monkeypatch.setattr("os.scandir", refusing)
+        assert watch.arrivals() == []
+        assert watch.arrivals() == []
+        assert caplog.text.count("can't be listed") == 1
+
+        refused = False
+        assert watch.arrivals() == []
+        assert "can be listed again" in caplog.text
 
 
 class TestRun:
@@ -135,6 +146,18 @@ class TestRun:
 
         assert logged in caplog.text
         assert watch.arrivals() == []
+
+    def test_a_timeout_stops_what_the_command_started(self, office: PostOffice, me: Mail, you: Mail, record: Path) -> None:
+        me.send("fx/you", HELLO)
+        late  = shlex.join([sys.executable, "-c", f"import time; time.sleep(1); open({str(record)!r}, 'w')"])
+        start = f"import subprocess, time; subprocess.Popen({late!r}, shell=True); time.sleep(5)"
+        watch = watcher(office, shlex.join([sys.executable, "-c", start]), watch_timeout=0.3)
+
+        for arrival in watch.arrivals():
+            watch.run(arrival)
+
+        time.sleep(1.5)
+        assert not record.exists()
 
     def test_an_empty_command_is_refused(self, office: PostOffice) -> None:
         with pytest.raises(WatchError, match="--run needs a command"):
