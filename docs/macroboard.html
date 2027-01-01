@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mama → macroboard</title>
+<style>
+body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 1.5em; color: #222; }
+h1 { font-size: 1.3em; }
+table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+th, td { border: 1px solid #ccc; padding: 0.4em; vertical-align: top; text-align: left; }
+th { background: #f0f0f0; }
+th.group { width: 6em; }
+th.lane { width: 14em; font-weight: normal; }
+th.closed { background: #e4e4e4; color: #555; }
+.card { border-radius: 4px; padding: 0.3em 0.4em; margin-bottom: 0.3em; font-size: 0.9em; }
+.id { font-family: ui-monospace, Menlo, monospace; font-size: 0.85em; color: #444; }
+.legend span, .step { display: inline-block; padding: 0.2em 0.5em; margin-right: 0.3em; border-radius: 4px; font-size: 0.85em; }
+.step { padding: 0 0.4em; margin: 0 0 0 0.3em; font-size: 0.75em; border: 1px solid #bbb; }
+.owner { display: block; font-size: 0.75em; color: #444; }
+.type { padding: 0 0.4em; margin: 0 0 0 0.3em; font-size: 0.75em; border: 1px solid #bbb; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>mama → macroboard</h1>
+<table>
+<tr><th class="lane"></th><th class="open" style="background: #f6c6c6" title="plan-tasks">new</th><th class="open" style="background: #f6eba8" title="write-analysis, review-analysis">why</th><th class="open" style="background: #f6eba8" title="write-functional-design, review-functional-design">what</th><th class="open" style="background: #f6eba8" title="write-technical-design, review-technical-design, review-architecture">how</th><th class="open" style="background: #c8eac4" title="code, update-design-docs, review-code, build-test, test, review-test, human-review">implement</th><th class="open" style="background: #c8eac4" title="build-release, regression-test, publish, install, go-live">ship</th><th class="closed" style="background: #c6dcf6" title="record-last-status, archive-docs, archive-agents">close</th></tr>
+<tr><th class="lane"><span class="id">none</span></th><td></td><td></td><td><div class="card" style="background: #e2e2e2"><span class="id">000001</span> standalone-functional-design<span class="type">docs</span></div></td><td><div class="card" style="background: #e2e2e2"><span class="id">000002</span> standalone-technical-design<span class="type">docs</span></div></td><td></td><td></td><td></td></tr>
+<tr><th class="lane"><span class="id">immediate</span></th><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><th class="lane"><span class="id">top</span></th><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><th class="lane"><span class="id">high</span></th><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><th class="lane"><span class="id">medium</span></th><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr><th class="lane"><span class="id">low</span></th><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+</table>
+</body>
+</html>
