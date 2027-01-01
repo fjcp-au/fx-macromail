@@ -4,6 +4,7 @@ Sending, replying, copies and threads; checking, reading, keeping and archiving 
 
 import logging
 import os
+import re
 
 from dataclasses import replace
 from datetime    import UTC, datetime, timedelta
@@ -98,6 +99,13 @@ class TestSend:
         ("fx/nobody", HELLO,                                             "not a registered address"),
         ("../x",      HELLO,                                             "not a valid address"),
         ("fx/you",    replace(HELLO, cc=("fx/../../x",)),                "not a valid address"),
+        ("FX/You",    HELLO,                                             "not a valid address"),
+        ("fx//you",   HELLO,                                             "not a valid address"),
+        ("fx/you/",   HELLO,                                             "not a valid address"),
+        ("fx/you",    replace(HELLO, cc=("FX/Them",)),                  "not a valid address"),
+        ("fx/you",    replace(HELLO, cc=("fx//them",)),                 "not a valid address"),
+        ("fx/you",    replace(HELLO, headers=(("why", '"a"'),)),        "matching quotes"),
+        ("fx/you",    replace(HELLO, headers=(("why", "'a'"),)),        "matching quotes"),
         ("fx/me",     HELLO,                                             "your own address"),
         ("fx/you",    Options(" \n"),                                    "the message is empty"),
         ("fx/you",    replace(HELLO, headers=(("Bad", "x"),)),           "a key is lowercase"),
@@ -215,6 +223,19 @@ class TestReply:
         first = me.send("fx/you", HELLO)
         assert you.reply(first.id, "fx/them", HELLO).recipient == "fx/them"
 
+    @pytest.mark.parametrize("to", ["../x", "FX/Them", "fx//them"])
+    def test_an_invalid_to_is_refused(self, me: Mail, you: Mail, them: Mail, to: str) -> None:
+        first = me.send("fx/you", HELLO)
+
+        with pytest.raises(MailError, match="not a valid address"):
+            you.reply(first.id, to, HELLO)
+
+    def test_a_header_value_with_one_quote_or_unlike_quotes_is_kept(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", replace(HELLO, headers=(("why", '"a'), ("how", "'b\""))))
+        text = you.read(sent.id)
+        assert re.search(r'^why: +"a$', text, re.MULTILINE)
+        assert re.search(r"^how: +'b\"$", text, re.MULTILINE)
+
     def test_the_thread_stops_at_the_limit(self, me: Mail, you: Mail) -> None:
         limited = replace(you, settings=replace(you.settings, thread_limit=2))
         first   = me.send("fx/you", HELLO)
@@ -312,8 +333,17 @@ class TestKeep:
     def test_an_unreadable_message_cant_be_kept(self, you: Mail) -> None:
         (you.mailbox.inbox / "x-1.md").write_text("no envelope", encoding="utf-8")
 
-        with pytest.raises(MailError, match="can't be kept"):
+        with pytest.raises(MailError, match="x-1 can't be kept"):
             you.keep(["x-1"])
+
+    def test_an_unreadable_message_stops_the_keep_before_any_is_kept(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", HELLO)
+        (you.mailbox.inbox / "x-1.md").write_text("no envelope", encoding="utf-8")
+
+        with pytest.raises(MailError, match="x-1 can't be kept"):
+            you.keep([sent.id, "x-1"])
+
+        assert not Envelope.from_text(you.read(sent.id)).kept
 
 
 class TestArchive:

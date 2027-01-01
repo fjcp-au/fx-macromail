@@ -145,6 +145,13 @@ class TestRegistration:
         with pytest.raises(MailboxError, match="nobody is not a registered address"):
             Mailbox(mailboxes, "nobody").registration()
 
+    def test_a_folder_registering_another_address_is_refused(self, owner: Mailbox, mailboxes: Path) -> None:
+        (mailboxes / "fx" / "copy").mkdir()
+        (mailboxes / "fx" / "copy" / "mailbox.toml").write_bytes(owner.registration_path.read_bytes())
+
+        with pytest.raises(MailboxError, match="registers fx/owner, not fx/copy"):
+            Mailbox(mailboxes, "fx/copy").registration()
+
 
 class TestAlias:
     def test_it_registers_another_name_for_the_owner(self, owner: Mailbox, mailboxes: Path, caplog: pytest.LogCaptureFixture) -> None:

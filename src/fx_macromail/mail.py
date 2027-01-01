@@ -196,11 +196,11 @@ class Mail:
     def keep(self, ids: list[MessageID]) -> None:
         with _locked(self.mailbox.inbox):
             paths = [self._in_inbox(id) for id in ids]
+            texts = [path.read_text(encoding="utf-8") for path in paths]
+            kept  = [_is_kept(path.stem, text) for path, text in zip(paths, texts, strict=True)]
 
-            for path in paths:
-                text = path.read_text(encoding="utf-8")
-
-                if not _is_kept(text):
+            for path, text, is_kept in zip(paths, texts, kept, strict=True):
+                if not is_kept:
                     replace_whole(_with_kept(text).encode(), path)
 
                 logger.info("kept %s in %s", path.stem, self.mailbox.address)
@@ -328,6 +328,9 @@ def _check_headers(headers: tuple[tuple[str, str], ...]) -> None:
         if "\n" in value or "\r" in value:
             raise MailError(f"--header {key!r}: the value must be one line")
 
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            raise MailError(f"--header {key!r}: a value in matching quotes would lose them when read back")
+
     if len(keys := [key for key, _ in headers]) != len(set(keys)):
         raise MailError("--header: a key is given twice")
 
@@ -384,12 +387,12 @@ def _locked(folder: Path) -> Iterator[None]:
         os.close(descriptor)
 
 
-def _is_kept(text: str) -> bool:
+def _is_kept(id: MessageID, text: str) -> bool:
     try:
         return Envelope.from_text(text).kept
 
     except EnvelopeError as error:
-        raise MailError(f"can't be kept: {error}") from error
+        raise MailError(f"{id} can't be kept: {error}") from error
 
 
 def _with_kept(text: str) -> str:

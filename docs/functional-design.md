@@ -144,7 +144,7 @@ Message text...
 - **Other keys pass through untouched**
 - **A harness adds its own** with `--header KEY=VALUE` (e.g. why a notice was sent)
   - KEY is lowercase letters, digits and `-`, and not one of the keys above
-  - VALUE is one line
+  - VALUE is one line, not wrapped in matching quotes (they would be lost when read back)
 
 
 ## Priorities
@@ -198,7 +198,8 @@ Message text...
 
 - **`--cc ADDRESS`** (repeatable) sends each address its own copy, with `copy-of` and `no-reply-needed: true`
 - **Every copy, and the message,** carries `cc:`
-- **Each address is copied once,** and never the sender or the recipient
+- **Each address is copied once,** and never the recipient
+- **Your own address in `--cc`** is refused, as in Sending
 - **A reply to a copy** goes to the original's sender
 - **Only the message's id is printed:** stderr says `note: copied to a, b`
 

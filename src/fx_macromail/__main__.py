@@ -16,6 +16,7 @@ from ._version   import __version__
 from .address    import AddressError, matches
 from .config     import ConfigError, Settings
 from .envelope   import Priority
+from .files      import replace_whole
 from .identity   import IDENTITY_NAME, Identity
 from .log        import LEVELS, init as init_log, parse_level
 from .mail       import Listed, Mail, MailError, Options, Sent, parse_header
@@ -282,7 +283,7 @@ def _write(output: str, text: str) -> None:
         sys.stdout.write(text)
 
     else:
-        Path(output).write_text(text, encoding="utf-8")
+        replace_whole(text.encode(), Path(output))
 
 
 def _start_log(args: Namespace, settings: Settings | None) -> None:

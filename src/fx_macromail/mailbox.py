@@ -61,7 +61,10 @@ class Mailbox:
         if not self.is_registered():
             raise MailboxError(f"{self.address} is not a registered address")
 
-        return Registration.from_path(self.registration_path)
+        if (registration := Registration.from_path(self.registration_path)).address != self.address:
+            raise MailboxError(f"{self.registration_path} registers {registration.address}, not {self.address}")
+
+        return registration
 
     def owner(self) -> Mailbox:
         """

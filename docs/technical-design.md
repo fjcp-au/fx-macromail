@@ -136,7 +136,7 @@ How standalone fx-macromail works inside.
 ## Sending
 
 1. load the caller's identity and mailbox, and the target mailbox (an alias resolved once, with a note)
-2. build the copy list: each `--cc` once, aliases resolved, never the sender or the recipient
+2. build the copy list: each `--cc` once, aliases resolved, the recipient dropped; your own address is refused
 3. check it all before writing anything: the content is not empty, and every target is registered, not an alias-only name, and not the caller
 4. choose the id, as above
 5. `link_new()` into the recipient's inbox, then each copy into its inbox, then the message into the sender's `sent/`
@@ -148,7 +148,7 @@ How standalone fx-macromail works inside.
 - **`reply`:**
   1. finds the original in the inbox, then the archive, then `sent/`
   2. works out the recipient and the thread length
-  3. refuses past `thread-limit`
+  3. refuses past `thread-limit`, counted from the message replied to (a reply to an earlier message of a thread counts from there)
   4. unless `--force`, refuses an `--input` file whose mtime is before the original's `created`
   5. sends as above
 
