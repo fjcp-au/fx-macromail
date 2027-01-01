@@ -254,12 +254,12 @@ class TestWriter:
 
 
 class TestHandler:
-    def record(self, text: str = "hello", level: int = logging.INFO, name: str = "fx_macromail.scanner") -> logging.LogRecord:
+    def record(self, text: str = "hello", level: int = logging.INFO, name: str = "fx_macromail.watch") -> logging.LogRecord:
         return logging.LogRecord(name, level, __file__, 1, text, None, None)
 
     def test_a_record_becomes_a_line(self) -> None:
         line = Formatter().format(self.record("two\nlines", logging.WARNING))
-        assert re.fullmatch(rf"\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{{3}}[+-]\d\d:\d\d warning pid {os.getpid()} scanner: two\\nlines", line)
+        assert re.fullmatch(rf"\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{{3}}[+-]\d\d:\d\d warning pid {os.getpid()} watch: two\\nlines", line)
 
     def test_an_agent_and_a_traceback_are_in_the_line(self) -> None:
         try:
@@ -270,7 +270,7 @@ class TestHandler:
             record.exc_info = sys.exc_info()
 
         line = Formatter("arch/mama").format(record)
-        assert " agent arch/mama scanner: failed\\nTraceback" in line
+        assert " agent arch/mama watch: failed\\nTraceback" in line
         assert "RuntimeError: boom" in line and "\n" not in line
 
     def test_a_record_with_no_process_has_pid_zero(self) -> None:
@@ -292,12 +292,12 @@ class TestInit:
         stream = io.StringIO()
         log.init(logging.INFO, KEEP_DAYS, folder=tmp_path, stream=stream)
 
-        logging.getLogger("fx_macromail.scanner").info("delivered x")
-        logging.getLogger("fx_macromail.scanner").debug("too fine")
+        logging.getLogger("fx_macromail.mail").info("delivered x")
+        logging.getLogger("fx_macromail.mail").debug("too fine")
 
         [name] = files(tmp_path)
         assert (tmp_path / name).read_text(encoding="utf-8") == stream.getvalue()
-        assert re.search(r" info pid \d+ scanner: delivered x\n$", stream.getvalue())
+        assert re.search(r" info pid \d+ mail: delivered x\n$", stream.getvalue())
         assert "too fine" not in stream.getvalue()
 
     def test_without_the_echo_only_the_file_is_written(self, tmp_path: Path) -> None:
@@ -327,14 +327,14 @@ class TestInit:
     def test_the_default_stream_is_stderr(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         log.init(logging.INFO, KEEP_DAYS, folder=tmp_path)
 
-        logging.getLogger("fx_macromail.runner").info("up")
+        logging.getLogger("fx_macromail.watch").info("up")
 
         assert " info pid " in capsys.readouterr().err
 
     def test_the_default_folder_is_under_the_user_state(self, home: Path) -> None:
         log.init(logging.INFO, KEEP_DAYS, stream=io.StringIO())
 
-        logging.getLogger("fx_macromail.runner").info("up")
+        logging.getLogger("fx_macromail.watch").info("up")
 
         assert (home / ".local" / "state" / "fx-macromail" / "logs" / log.CURRENT).is_symlink()
 
