@@ -3,11 +3,11 @@ format-version: 4
 code: mama
 max-lock-duration: 1h
 color-defs:
-    red:       "#f6c6c6"
-    yellow:    "#f6eba8"
-    green:     "#c8eac4"
-    blue:      "#c6dcf6"
-    pale-grey: "#e2e2e2"
+    vermillion: "#f0733f"
+    yellow:     "#f5d547"
+    pale-green: "#c8eac4"
+    blue:       "#4da6ff"
+    pale-grey:  "#d0d5de"
 macroitem-def:
     prios: [none, immediate, top, high, medium, low]
     types: [enh, imp, bug, docs, tidy]
@@ -15,14 +15,14 @@ macroitem-def:
     color: pale-grey
     pipeline:
         open:
-            new:       {color: red,    default-microitems: [plan-tasks]}
-            why:       {color: yellow, default-microitems: [write-analysis, review-analysis]}
-            what:      {color: yellow, default-microitems: [write-functional-design, review-functional-design]}
-            how:       {color: yellow, default-microitems: [write-technical-design, review-technical-design, review-architecture]}
-            implement: {color: green,  default-microitems: [code, update-design-docs, review-code, build-test, test, review-test, human-review]}
-            ship:      {color: green,  default-microitems: [build-release, regression-test, publish, install, go-live]}
+            new:       {color: vermillion, default-microitems: [plan-tasks]}
+            why:       {color: yellow,     default-microitems: [write-analysis, review-analysis]}
+            what:      {color: yellow,     default-microitems: [write-functional-design, review-functional-design]}
+            how:       {color: yellow,     default-microitems: [write-technical-design, review-technical-design, review-architecture]}
+            implement: {color: pale-green, default-microitems: [code, update-design-docs, review-code, build-test, test, review-test, human-review]}
+            ship:      {color: pale-green, default-microitems: [build-release, regression-test, publish, install, go-live]}
         closed:
-            close:     {color: blue,   default-microitems: [record-last-status, archive-docs, archive-agents]}
+            close:     {color: blue,       default-microitems: [record-last-status, archive-docs, archive-agents]}
 microitem-def:
     rels: [prereqs]
     color: pale-grey
