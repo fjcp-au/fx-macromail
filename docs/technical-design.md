@@ -41,16 +41,16 @@ How standalone fx-macromail works inside. What it does is in the [functional des
 
 - **Every file macromail owns opens with `format` and `version`;** any other format or version is refused, and `--check-data` lists it
 
-| File                     | `format`                  | Other keys                                                                         |
-| ------------------------ | ------------------------- | ---------------------------------------------------------------------------------- |
-| `postoffice/config.toml` | `fx-macromail-postoffice` | `thread-limit`, `watch-interval` (seconds), `watch-timeout` (seconds), `log-level` |
-| `mailbox.toml`           | `fx-macromail-mailbox`    | `address`, `registered` (date-time with offset), `alias-of` (only on an alias)     |
-| `presence.toml`          | `fx-macromail-presence`   | `state`, `since`, `until` (date-times with offset)                                 |
-| the identity file        | `fx-macromail-identity`   | `address`, `post-office` (optional, an absolute path)                              |
+| File                     | `format`                  | Other keys                                                                        |
+| ------------------------ | ------------------------- | --------------------------------------------------------------------------------- |
+| `postoffice/config.toml` | `fx-macromail-postoffice` | the settings in the functional design's [Settings](functional-design.md#settings) |
+| `mailbox.toml`           | `fx-macromail-mailbox`    | `address`, `registered` (date-time with offset), `alias-of` (only on an alias)    |
+| `presence.toml`          | `fx-macromail-presence`   | `state`, `since`, `until` (date-times with offset)                                |
+| the identity file        | `fx-macromail-identity`   | `address`, `post-office` (optional, an absolute path)                             |
 
 - **All are version 1**
 - **The settings are all required:** `config.load()` raises a `ConfigError` naming the missing key and the file; the code has no defaults
-- **`watch-timeout`** is how long `watch` lets one command run before killing it (shipped as 30), so a hung command can't stop the watching
+- **`init` loads the shipped `config.toml`** through the same `config.load()`, before the post office exists
 - **A file is written** with `files.link_new()` when it must not exist yet (`mailbox.toml`, the identity file, messages), and with `files.replace_whole()` when it replaces an old one (`presence.toml`, a message marked kept): a dot-named part file, `fsync`ed, then linked or renamed into place
 
 
@@ -66,12 +66,13 @@ How standalone fx-macromail works inside. What it does is in the [functional des
 - **`address.validate()`:** parts split on `/`, each matching `[a-z0-9][a-z0-9-]*`, none of them `inbox`, `sent` or `archive`, no empty part
 - **`address.folder(postoffice, address)`** is `mailboxes/` joined with the parts; a valid address has no `.`, so it can't leave `mailboxes/`
 - **Registering is claiming `mailbox.toml`:**
-  1. refuse if the identity file already exists
+  1. refuse if the identity file already exists, or its folder can't be written (`os.access`)
   2. make the mailbox's folders with `os.makedirs(exist_ok=True)`: a folder that already exists only as the parent of other mailboxes is fine
   3. link `mailbox.toml` in with `link_new()`; if the name is taken, it fails with `FileExistsError`, reported as "taken", so two agents registering one name at once can't both win
   4. make `inbox/`, `sent/` and `archive/`
   5. write the identity file with `link_new()`
-- **An alias** is a `mailbox.toml` with `alias-of` and no mail folders; `alias-of` must name a registered address that is not itself an alias
+- **An alias** is a `mailbox.toml` with `alias-of` and no mail folders, claimed as above
+  - `alias-of` is always the caller's own address, which is registered and not an alias
 - **The mailbox walk** (`PostOffice.mailboxes()`): `os.walk` over `mailboxes/`, not following links, yielding each folder holding `mailbox.toml`; `inbox`, `sent` and `archive` folders are not entered
 - **Matching:** `fnmatch.fnmatchcase(address, pattern)`, whose `*` also matches `/`
 - **Links:** a mailbox folder or mail folder that is a symbolic link is refused (`os.lstat`), and `doctor` reports it; agents can't write the post office, so this guards against accidents, not attacks
@@ -87,7 +88,9 @@ How standalone fx-macromail works inside. What it does is in the [functional des
 
 - **The id:** `time.strftime("%Y%m%dT%H%M%SZ")` in UTC, `-`, and `secrets.token_hex(2)`; name order is time order, to the second
 - **A message and its copies share one id,** each in its own mailbox, so `traffic` counts it once
-- **Choosing the id:** one free in every target inbox and archive and in the sender's `sent/`; a link that still finds it taken (a race) makes `send` choose again for the targets not yet written, with a note on stderr
+- **Choosing the id:** one free in every target inbox and archive and in the sender's `sent/`
+  - a race that takes it in the recipient's inbox, before anything is written, makes `send` choose again
+  - one that takes it later fails only that delivery, reported as not made
 - **The envelope:** `message_text()` writes `from`, `to`, `created`, then `priority` (when not normal), `no-reply-needed`, `cc`, `copy-of`, `in-reply-to`, `thread-length` and the `--header` keys, each only when it applies, aligned at the longest key; then the content, ending in a newline
 - **`--header KEY=VALUE`:** KEY must be lowercase letters, digits and `-`, and not a key macromail writes
 - **`Envelope`** reads `priority` (anything but `critical` or `urgent` is normal), `no-reply-needed`, `kept`, `cc`, `copy-of`, `in-reply-to`, `thread-length` and the subject; the old keys (`urgent`, `low`, `auto`, the conversation and agent keys) are plain extra keys now
@@ -96,13 +99,14 @@ How standalone fx-macromail works inside. What it does is in the [functional des
 ## Sending
 
 1. load the caller's identity and mailbox, and the target mailbox (an alias resolved once, with a note)
-2. refuse an empty message, an unregistered or alias-only target, and the caller's own address
-3. build the copy list: each `--cc` once, never the sender or the recipient, each registered
+2. build the copy list: each `--cc` once, aliases resolved, never the sender or the recipient
+3. check it all before writing anything: the content is not empty, and every target is registered, not an alias-only name, and not the caller
 4. choose the id, as above
 5. `link_new()` into the recipient's inbox, then each copy into its inbox, then the message into the sender's `sent/`
 6. read the recipient's presence and print the note when it applies
 
-- **A failure part-way** leaves what was written; the error names what was delivered and what wasn't, and `send` exits 1
+- **A failure part-way** leaves what was written, still writes `sent/`, names on stderr what was delivered and what wasn't, and exits 1
+- **The content** is read from `--input FILE`, or stdin when it is absent or `-`, for `send` and `reply` alike
 - **`reply`** finds the original in the inbox, then the archive, then `sent/`, works out the recipient and the thread length, refuses past `thread-limit`, checks a `--input` file's mtime against the original's `created` unless `--force`, then sends as above
 
 
@@ -125,7 +129,7 @@ How standalone fx-macromail works inside. What it does is in the [functional des
 ## Watching
 
 - **`Watcher`** runs until SIGTERM or SIGINT; every `watch-interval` seconds it walks the mailboxes and lists each inbox
-- **New means not seen:** it keeps, per mailbox, the ids seen in the last pass; an id present now and not then is new; its first pass sees nothing, so every message already waiting is new
+- **New means not seen:** it keeps, per mailbox, the ids seen in the last pass; an id present now and not then is new; its first pass sees nothing, so every message already waiting is new, except those marked `kept`, which the first pass skips
 - **The command:** `shlex.split(COMMAND)` plus the address, the id, the priority and the message's path, run with `subprocess.run(timeout=watch-timeout)`, one at a time, oldest first
   - a command that fails or times out is logged at warning; the message isn't retried, since the agent will find it at its next check
 - **A mailbox registered while it runs** is found at the next pass; one that goes away is forgotten
@@ -133,10 +137,10 @@ How standalone fx-macromail works inside. What it does is in the [functional des
 
 ## Logging
 
-- **`log.py` is kept,** with the same line format, file names and rotation (fx-microprotocol's `docs/logging.md`); the fixture copy in `tests/fixtures/log/` stays byte-identical to fx-microprotocol's
+- **`log.py` is kept,** with the same line format, file names and rotation, taking its days kept from `log-keep-days` (fx-microprotocol's `docs/logging.md`); the fixture copy in `tests/fixtures/log/` stays byte-identical to fx-microprotocol's
 - **The folder** is `logs/` under `$XDG_STATE_HOME/fx-macromail/` (else `~/.local/state/fx-macromail/`)
 - **Every command logs,** since under MICA they run through safe scripts outside the sandbox; the line's agent field is the caller's address; a write that fails is dropped, never an error
-- **The deadline:** every command but `watch`, with stdin not a terminal, arms a 20-second timer; on expiry it appends every thread's stack to `deadline.log` and exits 1, as today
+- **The deadline:** every command but `watch`, with stdin not a terminal, arms a timer of `deadline` seconds; on expiry it appends every thread's stack to `deadline.log` and exits 1, as today
 
 
 ## Data checks
