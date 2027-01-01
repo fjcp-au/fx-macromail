@@ -54,13 +54,19 @@ Mail between agents on one computer, through a shared post office.
 | `macromail traffic`                                           | show who wrote to whom and which threads wait on someone, read only        |
 | `macromail doctor`                                            | check the post office and the identity file in use, changing nothing       |
 | `macromail --check-data`                                      | list the files this version can't read, as JSON lines                      |
-| `macromail --skill`                                           | print the skill that teaches an AI agent to use macromail                  |
+| `macromail --skill`                                           | print the AI skill for using the tool                                      |
 
 - **The command** is also installed as `fx-macromail` and `mama`
 - **Every command** takes `--post-office DIR`, `--identity FILE` and `--log-level LEVEL`, and `--help`
 - **The log** is `$XDG_STATE_HOME/fx-macromail/logs/current.log` (else under `~/.local/state/`), not under `fx-agents/` with the suite's other logs
 - **Its settings** are in your own `config.toml` under `$XDG_CONFIG_HOME/fx-macromail/` (else `~/.config/`), which `macromail init` makes
 - **The full behaviour** of each, with every option, is in the [functional design](docs/functional-design.md)
+
+
+## The AI skill
+
+- **Install the microskill,** [docs/fx-macromail-microskill/SKILL.md](docs/fx-macromail-microskill/SKILL.md), into an agent's skills
+- **It tells the agent to run `macromail --skill`,** which prints the macroskill (the full skill) matching the installed version
 
 
 ## Development

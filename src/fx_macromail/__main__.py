@@ -28,6 +28,7 @@ from .mail       import Listed, Mail, MailError, Options, Sent, parse_header
 from .mailbox    import Mailbox, MailboxError, alias, register
 from .postoffice import PostOffice, PostOfficeError
 from .presence   import Presence, PresenceError, State, set_presence
+from .skill      import get_skill
 from .templates  import shipped
 from .times      import TimeError, parse_when
 from .traffic    import Traffic, TrafficError, to_svg
@@ -443,7 +444,7 @@ def argument_parser() -> ArgumentParser:
     parser = ArgumentParser(prog=PROG, description="Mail between agents, through a post office on this computer.", parents=[_common(None)])
     common = _common(SUPPRESS)
     parser.add_argument("--version", "-V", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--skill",   action=_PrintSkill,     help="print the skill that teaches an AI agent to use macromail, then exit")
+    parser.add_argument("--skill",   action=_PrintSkill,     help="print the skill: how an AI agent should use macromail, then exit")
     parser.add_argument("--check-data", action="store_true", help="print, as JSON lines of path and reason, each file of the post office this version can't read, then exit: 0 if there are none, 1 if there are, 2 if the check failed; it only reads")
 
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -538,7 +539,7 @@ class _PrintSkill(Action):
         super().__init__(option_strings, dest, nargs=0, **kwargs)
 
     def __call__(self, parser: ArgumentParser, namespace: Namespace, values: Any, option_string: str | None = None) -> None:
-        sys.stdout.write(shipped("skill", "SKILL.md"))
+        print(get_skill())
         parser.exit(EXIT_OK)
 
 

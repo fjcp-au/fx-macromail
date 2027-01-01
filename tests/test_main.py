@@ -21,6 +21,7 @@ from fx_macromail.log        import CURRENT, logs_folder
 from fx_macromail.identity   import IDENTITY_NAME
 from fx_macromail.mailbox    import Mailbox
 from fx_macromail.postoffice import PostOffice, Source
+from fx_macromail.skill      import get_skill
 from fx_macromail.templates  import shipped
 from fx_macromail.watch      import watch_lock
 
@@ -205,7 +206,7 @@ class TestOptions:
             main(["--skill"])
 
         assert exit.value.code == 0
-        assert capsys.readouterr().out == shipped("skill", "SKILL.md")
+        assert capsys.readouterr().out == get_skill() + "\n"
 
     def test_version_prints_the_version(self, capsys: pytest.CaptureFixture[str]) -> None:
         with pytest.raises(SystemExit):

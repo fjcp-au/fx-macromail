@@ -40,7 +40,8 @@ How standalone fx-macromail works inside.
 | `files.py`      | `link_new()` (written whole, never overwritten), `replace_whole()`, `is_message()`                                                           | kept                                        |
 | `log.py`        | macromail's plain log                                                                                                                        | kept, its folder and settings changed       |
 | `templates.py`  | reading shipped files and filling placeholders                                                                                               | kept                                        |
-| `shipped/`      | `config.toml` (the post office's settings), `user-config.toml` (the user's), `skill/SKILL.md`                                                | rewritten                                   |
+| `skill.py`      | `get_skill()`: the macroskill that `--skill` prints                                                                                          | new                                         |
+| `shipped/`      | `config.toml` (the post office's settings), `user-config.toml` (the user's), `skills/fx-macromail-macroskill/`                               | rewritten                                   |
 
 - **Removed:** `settings.py`, `macrospace.py`, `discovery.py`, `microbox.py`, `box.py`, `routing.py`, `deliverer.py`, `scanner.py`, `runner.py`, `protocol.py`, `confined.py`, `tomltext.py`, `addresses.py`
 - **Also removed:** `docs/protocol-fixtures.jsonl` and `examples/`, which are in the old format
@@ -271,6 +272,15 @@ How standalone fx-macromail works inside.
   - the mail commands also check the caller's `mailbox.toml`, `presence.toml` and inbox, and refuse to start on a file in another format
   - what can't be opened is left to the command itself
   - so a `check` stays cheap; sent and the archives are left to `--check-data`
+
+
+## AI skill
+
+- **Built like macrolog's:** the same names, layout and output, so the two tools' skills install and read alike
+- **The macroskill** (`fx-macromail-macroskill`, the full skill) **ships inside the package,** under `shipped/skills/`, so it always matches the installed version
+- **`--skill`** prints it and exits `0`, before any post office, identity or settings are read
+- **`get_skill()`** reads the skill folder with `importlib.resources`, `SKILL.md` first, then any other files in sorted order, each under a divider naming the file
+- **`docs/fx-macromail-microskill/SKILL.md`** is the microskill: the stub installed into an agent's skills, telling it to run `macromail --skill`
 
 
 ## Changing over

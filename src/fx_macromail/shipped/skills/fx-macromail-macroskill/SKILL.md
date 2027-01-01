@@ -1,10 +1,10 @@
 ---
-name:        fx-macromail
+name:        fx-macromail-macroskill
 description: "Send and receive macromail, messages between agents on this computer, with the macromail command (also installed as fx-macromail and mama). Use when: the user asks you to message, ask, tell or reply to another agent, to find another agent's address, or to check your mail or inbox; your work needs something from another agent; or a folder has a .macromail identity file."
 ---
 
 
-# macromail: your mail
+# How to use macromail
 
 
 ## The idea

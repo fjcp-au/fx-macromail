@@ -353,7 +353,10 @@ Message text...
 
 ## The skill
 
-- **`macromail --skill`** prints the skill that teaches an AI agent to use macromail
+- **Two skills, as macrolog has:**
+  - **the microskill,** `fx-macromail-microskill`, is what an agent installs: a stub that says to run `macromail --skill`
+  - **the macroskill,** `fx-macromail-macroskill`, is the full skill, shipped inside the package so it always matches the installed version
+- **`macromail --skill`** prints the macroskill
 - **It covers:** registering, sending, replying, the check, read, act and archive cycle, priorities and when to use each (normal for routine mail), and what to do when something is wrong
 - **A harness's own skill** (e.g. MICA's, for its safe scripts) lives with the harness, not here
 
