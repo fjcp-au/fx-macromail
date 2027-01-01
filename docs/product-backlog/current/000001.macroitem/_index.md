@@ -52,3 +52,4 @@ Felix, 2027-01-01 23:58 to 2027-01-02 00:33: make fx-macromail a standalone util
 ## Plan
 
 - 2027-01-02 00:37:11+11:00: functional design rewritten for standalone fx-macromail; waiting for its review
+- 2027-01-02 08:55:44+11:00: Done: functional design written and reviewed; README and skill synced to it (a53c537); the code follows it
