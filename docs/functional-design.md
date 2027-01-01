@@ -4,8 +4,8 @@ What fx-macromail does, as seen by whoever sends and reads mail with it.
 
 - **How it does it** is in the [technical design](technical-design.md)
 
-- **Status:** the target design for standalone fx-macromail (backlog macroitem 000001)
-- **The code** still follows the previous design, as it stood at commit `2040f6e`, until the implementation macroitems land
+- **Status:** the design of standalone fx-macromail (backlog macroitem 000001), which the code follows
+- **The previous design,** tied to MICA's microspaces, is in git history up to commit `2040f6e`
 - **The decisions behind it** are recorded in macroitem 000001's description
 
 
@@ -46,6 +46,7 @@ What fx-macromail does, as seen by whoever sends and reads mail with it.
   3. the default: `postoffice/` under `$XDG_DATA_HOME/fx-macromail/` (else `~/.local/share/fx-macromail/`)
 - **The folder above the default** is left free for other things
 - **`macromail init [--post-office DIR]`** creates a post office: the folder, `mailboxes/`, and `config.toml` copied from the one shipped with the package
+  - it makes the user's config too, when there is none (see [Settings](#settings))
   - every other command refuses a folder that isn't a post office, naming `init`
   - the installer runs `init` for the default post office
 - **A mailbox folder mirrors its address,** one folder per part, so `fx-agents/*` is one folder to look in
@@ -56,10 +57,16 @@ What fx-macromail does, as seen by whoever sends and reads mail with it.
 
 ## Settings
 
-- **The settings are in the post office's `config.toml`,** and every one is required
+- **Two files:**
+  - the post office's `config.toml`, for how its mail moves
+  - the user's `config.toml`, in `$XDG_CONFIG_HOME/fx-macromail/` (else `~/.config/fx-macromail/`), for the log: there is one log folder per user, whatever post office a command uses
+- **Every setting is required,** unless the table says optional
 - **A missing one is an error** naming it and the file, never filled in by the code
-  - so a new version that adds a setting stops until it is added; the error and `doctor` name it, and the installer adds it
-- **`init` reads its own settings** from the shipped `config.toml` it copies
+  - so a new version that adds a setting stops until it is added; the error and `doctor` name it, and `init` adds it
+- **No user config is an error** naming `init`, which makes it from the shipped copy
+- **`init` reads its own settings** from the shipped files it copies
+
+The post office's:
 
 | Setting          | Meaning                                                            | Shipped as |
 | ---------------- | ------------------------------------------------------------------ | ---------- |
@@ -67,8 +74,14 @@ What fx-macromail does, as seen by whoever sends and reads mail with it.
 | `watch-interval` | how often `watch` looks for new mail, in seconds                   | 1          |
 | `watch-timeout`  | how long `watch` lets COMMAND run before stopping it, in seconds   | 30         |
 | `deadline`       | how long a one-shot command may run before it gives up, in seconds | 20         |
-| `log-level`      | the least important level logged                                   | `info`     |
-| `log-keep-days`  | how many days of log files are kept                                | 30         |
+
+The user's:
+
+| Setting          | Meaning                                                                               | Shipped as |
+| ---------------- | ------------------------------------------------------------------------------------- | ---------- |
+| `log-level`      | the least important level logged                                                      | `info`     |
+| `log-keep-days`  | how many days of log files are kept                                                   | 30         |
+| `log-keep-since` | optional: a date-time with offset; log files from then on are kept whatever their age | left out   |
 
 
 ## Addresses
@@ -144,7 +157,7 @@ Message text...
 - **Other keys pass through untouched**
 - **A harness adds its own** with `--header KEY=VALUE` (e.g. why a notice was sent)
   - KEY is lowercase letters, digits and `-`, and not one of the keys above
-  - VALUE is one line
+  - VALUE is one line, not wrapped in matching quotes (they would be lost when read back)
 
 
 ## Priorities
@@ -198,7 +211,8 @@ Message text...
 
 - **`--cc ADDRESS`** (repeatable) sends each address its own copy, with `copy-of` and `no-reply-needed: true`
 - **Every copy, and the message,** carries `cc:`
-- **Each address is copied once,** and never the sender or the recipient
+- **Each address is copied once,** and never the recipient
+- **Your own address in `--cc`** is refused, as in Sending
 - **A reply to a copy** goes to the original's sender
 - **Only the message's id is printed:** stderr says `note: copied to a, b`
 
@@ -240,7 +254,7 @@ Message text...
 - **`macromail presence set ADDRESS STATE --until WHEN`** writes it: `state`, `since` and `until`
   - ADDRESS must be registered; an alias resolves to its address
   - `--until` is required
-  - `since` is kept from the old file when the state is unchanged, else now
+  - `since` is kept from the old file when the state is unchanged and it hasn't expired, else now
 - **The states:**
   - `working`: mid-turn
   - `idle`: at the prompt
@@ -274,8 +288,11 @@ Message text...
 - **Messages** are counted once each, by id, per pair of addresses
 - **`--since`** counts only those created since WHEN
 - **Threads** are grouped by `in-reply-to`: the newest message's sender waits on its recipient, for as long as since it was sent
-- **Settled threads** (the newest archived by its recipient) are hidden unless `--all`
-- **Warnings:** a thread at or near its limit, an inbox message over a day old, a message that can't be read
+- **Settled threads** wait on nobody, and are hidden unless `--all`:
+  - the newest message is marked `no-reply-needed`
+  - its recipient has archived it
+  - its recipient has no mailbox now
+- **Warnings:** a thread at or near its limit (within 2 of it), an inbox message over a day old, a message that can't be read
 - **`--json`** for tools, **`--dot`** a Graphviz graph, **`--svg`** drawn with `dot` when it is installed
 - **`--match`** keeps only mail to or from the addresses it matches
 
@@ -291,16 +308,20 @@ Message text...
 
 - **`macromail doctor`** checks the post office and reports one line per finding (`ok:`, `warning:`, `error:`), changing nothing; exit 1 on any error
 - **What it checks:**
-  - `config.toml` can be read and has every setting
-  - each mailbox has a valid `mailbox.toml`, and its folders exist and can be written
-  - each alias points to a registered address
+  - the user's `config.toml` and the post office's can be read and have every setting
+  - each mailbox has a valid `mailbox.toml`, and its folders exist and can be listed and written
+  - each alias points to a registered address that is not an alias itself
   - no folder in `mailboxes/` is a stray: neither a mailbox nor on the way to one, and no part is reserved
-  - each presence file can be read
+  - no folder in `mailboxes/` is a symbolic link, nor any `mailbox.toml`
+  - each presence file is in the current format (an error, since the mail commands refuse to start on one that isn't)
+  - each presence file can be opened (a warning, since the command itself deals with it)
   - every message's envelope can be read
   - leftover part files from an interrupted write
   - the identity file in use, if any, names a registered address
-- **`macromail --check-data`** prints a JSON line `{"path": ..., "reason": ...}` for each file of the post office this version can't read, changing nothing
+- **`macromail --check-data`** prints a JSON line `{"path": ..., "reason": ...}` for each file of the post office, or the user's `config.toml`, this version can't read, changing nothing
   - exit 0 when there is none, 1 when it listed any, 2 when the check failed
+- **Neither stops at a bad identity file or bad settings:** those are what they report
+- **The mail commands refuse to start** when the caller's mailbox holds a file in another format, listing it as `--check-data` does
 - **Only the current format is read:** fx-macromail never converts older data
 - **Old per-microspace mail** (`.microspace/mail/`) is outside the post office: the fx-agents installer finds and archives it itself
 
@@ -308,11 +329,13 @@ Message text...
 ## Logs
 
 - **Where:** `logs/` under `$XDG_STATE_HOME/fx-macromail/` (else `~/.local/state/fx-macromail/`)
-- **Files:** one per day, with `current.log` pointing to the newest; files older than `log-keep-days` are deleted
-- **The line format and rotation** are the suite's shared ones (fx-microprotocol's `docs/logging.md`), so the same tools read them
+- **Files:** one per day, with `current.log` pointing to the newest
+- **Old files are deleted** once older than `log-keep-days`, unless their day ends after `log-keep-since`
+- **The line format and rotation** are macromail's own: see the technical design's [Logging](technical-design.md#logging)
 - **Logged at info:** `init`, `register`, `alias`, each message sent (id, from, to, priority), `archive`, `keep`, and `watch` starting and stopping
 - **At debug:** presence changes, and each command `watch` runs
 - **Never logged:** a message's subject or body
+- **Only `watch` echoes its log to stderr:** a one-shot command keeps stderr for its errors and notes
 - **A hung command leaves evidence:** a one-shot command run with stdin not a terminal gives up after `deadline` seconds
   - it writes every thread's stack to `deadline.log` in the log folder, then exits 1
   - `watch` runs for good, so it has no deadline
@@ -330,7 +353,10 @@ Message text...
 
 ## The skill
 
-- **`macromail --skill`** prints the skill that teaches an AI agent to use macromail
+- **Two skills, as macrolog has:**
+  - **the microskill,** `fx-macromail-microskill`, is what an agent installs: a stub that says to run `macromail --skill`
+  - **the macroskill,** `fx-macromail-macroskill`, is the full skill, shipped inside the package so it always matches the installed version
+- **`macromail --skill`** prints the macroskill
 - **It covers:** registering, sending, replying, the check, read, act and archive cycle, priorities and when to use each (normal for routine mail), and what to do when something is wrong
 - **A harness's own skill** (e.g. MICA's, for its safe scripts) lives with the harness, not here
 

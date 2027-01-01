@@ -1,286 +1,226 @@
 """
-A microspace's mail settings, the `[mail]` sections of its config: `.microspace/config.toml`, tracked, holds its address;
-`.microspace/config.local.toml`, untracked, holds what is true only in this checkout: the conversation new mail goes to.
+The TOML files macromail owns: the post office's settings, the user's log settings, a mailbox's registration and the identity file, and the helpers `presence.py` reads its file with.
 """
 
-import re
+import json
+import os
 import tomllib
 
-from collections.abc import Iterable
-from dataclasses     import dataclass, replace
-from pathlib         import Path
-from typing          import Any, Self
+from dataclasses import dataclass
+from datetime    import datetime
+from pathlib     import Path
+from typing      import Any, Self
 
-from .templates import render, shipped
+from .address import Address, AddressError, validate
+from .log     import LEVELS, PROGRAM, Days
 
 
-type Address        = str
-type ConversationID = str
+type Seconds = float
+type Count   = int
 
-ADDRESS_PATTERN      = re.compile(r"[a-z0-9]+")
-ADDRESS_RULE         = "lowercase letters and digits only"
-NOT_ADDRESS          = re.compile(r"[^a-z0-9]+")
-CONVERSATION_PATTERN = re.compile(r'[^\s"\\/.\x00-\x1f\x7f][^\s"\\/\x00-\x1f\x7f]*')
-AGENT_NAME_PATTERN   = re.compile(r'[^\s"\\\x00-\x1f\x7f][^\s"\\\x00-\x1f\x7f]*')
-CONVERSATION_RULE    = "a conversation's directory name: no spaces, quotes, slashes or backslashes, and no leading dot"
-
-MICROSPACE_FORMAT = "fx-microspace-config"
-MACROSPACE_FORMAT = "fx-macrospace-config"
-CONFIG_VERSION    = 2
-MAIL_SECTION      = "mail"
+VERSION           = 1
+POSTOFFICE_FORMAT = "fx-macromail-postoffice"
+MAILBOX_FORMAT    = "fx-macromail-mailbox"
+IDENTITY_FORMAT   = "fx-macromail-identity"
+USER_FORMAT       = "fx-macromail-user"
+CONFIG            = "config.toml"
+USER_CONFIG       = "user-config.toml"
 
 
 class ConfigError(Exception): ...  # pragma: no branch
 
 
-class NoAddressError(ConfigError): ...  # pragma: no branch
+def read(path: Path, format: str) -> dict[str, Any]:
+    """
+    The file's table, once its `format` and `version` are this version's; anything else is a ConfigError naming the file.
+    """
+
+    try:
+        table = tomllib.loads(path.read_text(encoding="utf-8"))
+
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise ConfigError(f"{path}: can't be read: {error}") from error
+
+    return checked(table, path, format)
+
+
+def checked(table: dict[str, Any], source: Path, format: str) -> dict[str, Any]:
+    if table.get("format") != format:
+        raise ConfigError(f"{source}: its format is {table.get('format')!r}, not {format!r}")
+
+    if table.get("version") != VERSION:
+        raise ConfigError(f"{source}: its version is {table.get('version')!r}, not {VERSION}")
+
+    return table
+
+
+def required[T](table: dict[str, Any], key: str, kind: type[T], source: Path) -> T:
+    if key not in table:
+        raise ConfigError(f"{source}: the setting {key!r} is missing")
+
+    if not isinstance(value := table[key], kind) or isinstance(value, bool):
+        raise ConfigError(f"{source}: {key!r} is not {_kind_name(kind)}")
+
+    return value
+
+
+def seconds(table: dict[str, Any], key: str, source: Path) -> Seconds:
+    if key not in table:
+        raise ConfigError(f"{source}: the setting {key!r} is missing")
+
+    if not isinstance(value := table[key], int | float) or isinstance(value, bool):
+        raise ConfigError(f"{source}: {key!r} is not a number")
+
+    return float(value)
+
+
+def optional[T](table: dict[str, Any], key: str, kind: type[T], source: Path) -> T | None:
+    return required(table, key, kind, source) if key in table else None
+
+
+def address_in(table: dict[str, Any], key: str, source: Path) -> Address:
+    try:
+        return validate(required(table, key, str, source))
+
+    except AddressError as error:
+        raise ConfigError(f"{source}: {key!r}: {error}") from error
+
+
+def positive[N: (int, float)](value: N, key: str, source: Path) -> N:
+    if value <= 0:
+        raise ConfigError(f"{source}: {key!r} must be more than 0")
+
+    return value
+
+
+def toml_value(value: str | int | datetime) -> str:
+    match value:
+        case str():      return json.dumps(value, ensure_ascii=False)
+        case datetime(): return value.isoformat(timespec="seconds")
+        case _:          return str(value)
+
+
+def toml_lines(pairs: dict[str, str | int | datetime | None]) -> str:
+    present = {key: value for key, value in pairs.items() if value is not None}
+    width   = max(len(key) for key in present)
+    return "".join(f"{key:<{width}} = {toml_value(value)}\n" for key, value in present.items())
+
+
+def _kind_name(kind: type) -> str:
+    return {str: "a string", int: "a whole number", datetime: "a date-time with offset"}[kind]
 
 
 @dataclass(frozen=True)
-class MicroboxConfig:
-    address: Address
-
-    def __post_init__(self) -> None:
-        if not is_valid_address(self.address):
-            raise ConfigError(f"invalid address {self.address!r}: it must be {ADDRESS_RULE}")
-
-    @classmethod
-    def from_toml(cls, text: str) -> Self:
-        match value := mail_section(config_data(text, MICROSPACE_FORMAT)).get("address"):
-            case None:
-                raise ConfigError(f"no address in [{MAIL_SECTION}]")
-
-            case str() as address:
-                return cls(address)
-
-            case _:
-                raise ConfigError(f"the address must be a string, not {type(value).__name__}")
+class Settings:
+    thread_limit:   Count
+    watch_interval: Seconds
+    watch_timeout:  Seconds
+    deadline:       Seconds
 
     @classmethod
     def from_path(cls, path: Path) -> Self:
-        try:
-            return cls.from_toml(_read(path))
+        return cls.from_table(read(path, POSTOFFICE_FORMAT), path)
 
-        except FileNotFoundError as error:
-            raise ConfigError(f"unreadable: {error}") from error
+    @classmethod
+    def from_text(cls, text: str, source: Path) -> Self:
+        return cls.from_table(checked(tomllib.loads(text), source, POSTOFFICE_FORMAT), source)
 
-    def to_section(self) -> str:
-        """
-        The address is validated first, so it needs no TOML escaping.
-        """
-
-        return render(shipped("microspace", "mail.toml"), address=self.address)
+    @classmethod
+    def from_table(cls, table: dict[str, Any], source: Path) -> Self:
+        return cls(
+            thread_limit   = positive(required(table, "thread-limit", int, source), "thread-limit",   source),
+            watch_interval = positive(seconds(table,  "watch-interval",     source), "watch-interval", source),
+            watch_timeout  = positive(seconds(table,  "watch-timeout",      source), "watch-timeout",  source),
+            deadline       = positive(seconds(table,  "deadline",           source), "deadline",       source),
+        )
 
 
 @dataclass(frozen=True)
-class LocalConfig:
+class LogSettings:
     """
-    Conversations exist only in one checkout on one machine, so the recipient is never tracked. No file, or no `[mail]` in it, means no recipient.
-    `nominated` tells a recipient the human nominated from one followed automatically; absent, it is followed.
+    The user's log settings, from their own `config.toml`: there is one log folder per user, whatever post office a command uses.
+    Log files from `keep_since` on are kept whatever their age; with none, only `keep_days` counts.
     """
 
-    recipient: ConversationID | None = None
-    nominated: bool                  = False
-
-    def __post_init__(self) -> None:
-        if self.recipient is not None:
-            conversation_id(self.recipient, "recipient")
-
-    @classmethod
-    def from_toml(cls, text: str) -> Self:
-        mail = mail_section(config_data(text, MICROSPACE_FORMAT))
-        return cls(_recipient(mail), _nominated(mail))
+    level:      str
+    keep_days:  Days
+    keep_since: datetime | None
 
     @classmethod
     def from_path(cls, path: Path) -> Self:
-        try:
-            return cls.from_toml(_read(path))
+        return cls.from_table(read(path, USER_FORMAT), path)
 
-        except FileNotFoundError:
-            return cls()
+    @classmethod
+    def from_text(cls, text: str, source: Path) -> Self:
+        return cls.from_table(checked(tomllib.loads(text), source, USER_FORMAT), source)
 
-    def to_section(self) -> str:
-        """
-        The `[mail]` section, or nothing with no recipient.
-        """
+    @classmethod
+    def from_table(cls, table: dict[str, Any], source: Path) -> Self:
+        level = required(table, "log-level", str, source)
 
-        if self.recipient is None:
-            return ""
+        if level not in LEVELS:
+            raise ConfigError(f"{source}: 'log-level' is {level!r}, not one of {', '.join(LEVELS)}")
 
-        return render(shipped("microspace", "mail.local.toml"), recipient=self.recipient, nominated="true" if self.nominated else "false")
+        since = optional(table, "log-keep-since", datetime, source)
+
+        return cls(
+            level      = level,
+            keep_days  = positive(required(table, "log-keep-days", int, source), "log-keep-days", source),
+            keep_since = None if since is None else aware(since, "log-keep-since", source),
+        )
+
+
+def user_config_path() -> Path:
+    """
+    `config.toml` in the XDG config folder's `fx-macromail/` (`PROGRAM`); a relative XDG_CONFIG_HOME is ignored, as the XDG spec says.
+    """
+
+    config = os.environ.get("XDG_CONFIG_HOME", "")
+    base   = Path(config) if Path(config).is_absolute() else Path.home() / ".config"
+    return base / PROGRAM / CONFIG
 
 
 @dataclass(frozen=True)
-class MailSettings:
-    """
-    The address one config file sets, or the files of the microspace-kind chain together, and the file it came from; None where no file sets it.
-    Only the address and the alias table are read over the chain, the narrowest file that sets each winning it whole: the recipient and whether it was nominated are the microspace's own, in `config.local.toml` alone.
-    """
-
-    address: Address | None = None
-    source:  Path    | None = None
-    aliases: dict[str, str] | None = None
+class Registration:
+    address:    Address
+    registered: datetime
+    alias_of:   Address | None = None
 
     @classmethod
-    def from_toml(cls, text: str, source: Path | None = None) -> Self:
-        section = mail_section(config_data(text, MICROSPACE_FORMAT))
-        address = _address(section)
-        return cls(address, source if address is not None else None, _aliases(section))
+    def from_path(cls, path: Path) -> Self:
+        table = read(path, MAILBOX_FORMAT)
+
+        return cls(
+            address    = address_in(table, "address", path),
+            registered = aware(required(table, "registered", datetime, path), "registered", path),
+            alias_of   = address_in(table, "alias-of", path) if "alias-of" in table else None,
+        )
+
+    def to_text(self) -> str:
+        return toml_lines({"format": MAILBOX_FORMAT, "version": VERSION, "address": self.address, "registered": self.registered, "alias-of": self.alias_of})
+
+
+@dataclass(frozen=True)
+class IdentityFile:
+    address:     Address
+    post_office: Path | None = None
 
     @classmethod
-    def from_paths(cls, paths: Iterable[Path]) -> Self:
-        """
-        The files broadest first, the address and the alias table each from the narrowest file that sets it; a file that is not there sets nothing, and one that can't be used is a ConfigError naming it.
-        """
+    def from_path(cls, path: Path) -> Self:
+        table  = read(path, IDENTITY_FORMAT)
+        office = optional(table, "post-office", str, path)
 
-        settings = cls()
+        if office is not None and not Path(office).is_absolute():
+            raise ConfigError(f"{path}: 'post-office' is not an absolute path")
 
-        for path in paths:
-            if (text := read_if_any(path)) is None:
-                continue
+        return cls(address=address_in(table, "address", path), post_office=None if office is None else Path(office))
 
-            try:
-                settings = settings.over(cls.from_toml(text, path))
-
-            except ConfigError as error:
-                raise ConfigError(f"{path}: {error}") from error
-
-        return settings
-
-    def over(self, narrower: Self) -> Self:
-        return replace(self, **{name: value for name, value in vars(narrower).items() if value is not None})
+    def to_text(self) -> str:
+        return toml_lines({"format": IDENTITY_FORMAT, "version": VERSION, "address": self.address, "post-office": None if self.post_office is None else str(self.post_office)})
 
 
-def config_data(text: str, format: str) -> dict[str, Any]:
-    """
-    A config file's data, refused unless it says it is the format at the current version.
-    """
+def aware(value: datetime, key: str, source: Path) -> datetime:
+    if value.tzinfo is None:
+        raise ConfigError(f"{source}: {key!r} has no offset")
 
-    data = _toml(text)
-    check_format(data, format)
-    return data
-
-
-def check_format(data: dict[str, Any], format: str) -> None:
-    found, version = data.get("format"), data.get("version")
-
-    if found != format or type(version) is not int or version != CONFIG_VERSION:
-        raise ConfigError(f'not a version {CONFIG_VERSION} {format} file: it needs format = "{format}" and version = {CONFIG_VERSION}, not {found!r} and {version!r}')
-
-
-def mail_section(data: dict[str, Any]) -> dict[str, Any]:
-    match data.get(MAIL_SECTION, {}):
-        case dict() as mail: return mail
-        case _:              raise ConfigError(f"{MAIL_SECTION} must be a table, [{MAIL_SECTION}]")
-
-
-def _toml(text: str) -> dict[str, Any]:
-    try:
-        return tomllib.loads(text)
-
-    except tomllib.TOMLDecodeError as error:
-        raise ConfigError(f"invalid TOML: {error}") from error
-
-
-def _read(path: Path) -> str:
-    """
-    A missing file is a FileNotFoundError, for the caller to judge; any other failure is a ConfigError.
-    """
-
-    try:
-        return path.read_text(encoding="utf-8")
-
-    except FileNotFoundError:
-        raise
-
-    except (OSError, UnicodeDecodeError) as error:
-        raise ConfigError(f"unreadable: {error}") from error
-
-
-def read_if_any(path: Path) -> str | None:
-    """
-    The file's text, or None if there is no file; any other failure is a ConfigError naming it.
-    """
-
-    try:
-        return _read(path)
-
-    except FileNotFoundError:
-        return None
-
-    except ConfigError as error:
-        raise ConfigError(f"{path}: {error}") from error
-
-
-def _recipient(data: dict[str, Any]) -> ConversationID | None:
-    match data.get("recipient"):
-        case None:               return None
-        case str() as recipient: return conversation_id(recipient, "recipient")
-        case other:              raise ConfigError(f"the recipient must be a string, not {type(other).__name__}")
-
-
-def _address(data: dict[str, Any]) -> Address | None:
-    match data.get("address"):
-        case None:           return None
-        case str() as value: return MicroboxConfig(value).address
-        case other:          raise ConfigError(f"the address must be a string, not {type(other).__name__}")
-
-
-def _aliases(data: dict[str, Any]) -> dict[str, str] | None:
-    """
-    The `[mail.aliases]` table: other names an agent of this microspace answers to in an address; each name an agent name, and each value an agent name or `CODE/NAME`, an agent of another microspace.
-    """
-
-    match data.get("aliases"):
-        case None:
-            return None
-
-        case dict() as table:
-            for name, value in table.items():
-                if not isinstance(value, str):
-                    raise ConfigError(f"the alias {name!r} must be an agent name, not {type(value).__name__}")
-
-                for text in (name, value):
-                    if AGENT_NAME_PATTERN.fullmatch(text) is None:
-                        raise ConfigError(f"invalid alias name {text!r}: no spaces, quotes or backslashes")
-
-            return dict(table)
-
-        case other:
-            raise ConfigError(f"aliases must be a table, [{MAIL_SECTION}.aliases], not {type(other).__name__}")
-
-
-def _nominated(data: dict[str, Any]) -> bool:
-    match data.get("nominated", False):
-        case bool() as nominated: return nominated
-        case other:               raise ConfigError(f"nominated must be true or false, not {type(other).__name__}")
-
-
-def is_valid_address(text: str) -> bool:
-    return ADDRESS_PATTERN.fullmatch(text) is not None
-
-
-def conversation_id(text: str, what: str = "conversation id") -> ConversationID:
-    if CONVERSATION_PATTERN.fullmatch(text) is None:
-        raise ConfigError(f"invalid {what} {text!r}: it must be {CONVERSATION_RULE}")
-
-    return text
-
-
-def code_address(text: str) -> Address:
-    """
-    An address given explicitly: lowercased, then letters and digits only.
-    """
-
-    if not is_valid_address(address := text.lower()):
-        raise ConfigError(f"invalid address {text!r}: it must be letters and digits only")
-
-    return address
-
-
-def slugify(text: str) -> Address:
-    """
-    Lowercases the text and drops everything but letters and digits.
-    """
-
-    return NOT_ADDRESS.sub("", text.lower())
+    return value

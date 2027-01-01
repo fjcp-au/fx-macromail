@@ -1,177 +1,136 @@
-from pathlib import Path
+"""
+The TOML files macromail owns: settings, registrations and identity files, read, checked and written.
+"""
+
+from datetime import datetime, timedelta, timezone
+from pathlib  import Path
 
 import pytest
 
-from conftest import MICROSPACE_HEADER
-
-from fx_macromail.config import ConfigError, LocalConfig, MailSettings, MicroboxConfig, code_address, conversation_id, is_valid_address, slugify
-
-
-@pytest.mark.parametrize("address", ["mica", "macs", "a", "isos2", "2mica", "fxmacromail"])
-def test_valid_addresses(address: str) -> None:
-    assert is_valid_address(address)
-    assert MicroboxConfig(address).address == address
+from fx_macromail.config    import ConfigError, IdentityFile, Registration, Settings, read, toml_lines
+from fx_macromail.templates import shipped
 
 
-@pytest.mark.parametrize("address", ["", "Mica", "mica ", "mi_ca", "fx-mica", "-mica", "café"])
-def test_invalid_addresses(address: str) -> None:
-    assert not is_valid_address(address)
-
-    with pytest.raises(ConfigError, match="invalid address"):
-        MicroboxConfig(address)
+SHIPPED = shipped("config.toml")
+SOURCE  = Path("config.toml")
+OFFSET  = timezone(timedelta(hours=11))
 
 
-@pytest.mark.parametrize(("name", "slug"), [
-    ("mica",                "mica"),
-    ("fx-macromail",        "fxmacromail"),
-    ("FX Agents (Arch)",    "fxagentsarch"),
-    ("  my_repo.v2!  ",     "myrepov2"),
-    ("2026 -- notes",       "2026notes"),
-    ("café",                "caf"),
-    ("---",                 ""),
-])
-def test_slugify(name: str, slug: str) -> None:
-    assert slugify(name) == slug
-    assert is_valid_address(slug) == bool(slug)
+def settings_text(**changes: str | None) -> str:
+    """
+    The shipped settings with the named ones (underscores for hyphens) set to the given TOML value, or left out when None.
+    """
+
+    lines = []
+
+    for line in SHIPPED.splitlines():
+        key = line.split("=")[0].strip().replace("-", "_")
+
+        match changes.get(key, ...):
+            case None:     continue
+            case str(new): lines.append(f"{key.replace('_', '-')} = {new}")
+            case _:        lines.append(line)
+
+    return "\n".join(lines) + "\n"
 
 
-@pytest.mark.parametrize(("text", "address"), [("mica", "mica"), ("MICA", "mica"), ("Isos2", "isos2"), ("2026", "2026")])
-def test_code_addresses_are_lowercased(text: str, address: str) -> None:
-    assert code_address(text) == address
+class TestRead:
+    def test_a_missing_file_is_an_error_naming_it(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError, match="can't be read"):
+            read(tmp_path / "none.toml", "x")
+
+    def test_bad_toml_is_an_error(self, tmp_path: Path) -> None:
+        (path := tmp_path / "a.toml").write_text("= =", encoding="utf-8")
+
+        with pytest.raises(ConfigError, match="can't be read"):
+            read(path, "x")
+
+    def test_another_format_is_refused(self, tmp_path: Path) -> None:
+        (path := tmp_path / "a.toml").write_text('format = "y"\nversion = 1\n', encoding="utf-8")
+
+        with pytest.raises(ConfigError, match="its format is 'y', not 'x'"):
+            read(path, "x")
+
+    def test_another_version_is_refused(self, tmp_path: Path) -> None:
+        (path := tmp_path / "a.toml").write_text('format = "x"\nversion = 2\n', encoding="utf-8")
+
+        with pytest.raises(ConfigError, match="its version is 2, not 1"):
+            read(path, "x")
 
 
-@pytest.mark.parametrize("text", ["", "fx-mica", "mi_ca", " mica", "café", "a.b"])
-def test_code_addresses_are_letters_and_digits_only(text: str) -> None:
-    with pytest.raises(ConfigError, match="letters and digits only"):
-        code_address(text)
+class TestSettings:
+    def test_the_shipped_settings_are_read(self) -> None:
+        assert Settings.from_text(SHIPPED, SOURCE) == Settings(thread_limit=30, watch_interval=1.0, watch_timeout=30.0, deadline=20.0)
+
+    def test_seconds_may_be_fractions(self) -> None:
+        assert Settings.from_text(settings_text(watch_interval="0.5"), SOURCE).watch_interval == 0.5
+
+    def test_they_are_read_from_a_file(self, tmp_path: Path) -> None:
+        (path := tmp_path / "config.toml").write_text(SHIPPED, encoding="utf-8")
+        assert Settings.from_path(path).thread_limit == 30
+
+    @pytest.mark.parametrize("key", ["thread_limit", "watch_interval", "watch_timeout", "deadline"])
+    def test_every_setting_is_required(self, key: str) -> None:
+        with pytest.raises(ConfigError, match=f"the setting '{key.replace('_', '-')}' is missing"):
+            Settings.from_text(settings_text(**{key: None}), SOURCE)
+
+    @pytest.mark.parametrize(("key", "value", "message"), [
+        ("thread_limit",   '"30"', "is not a whole number"),
+        ("thread_limit",   "true", "is not a whole number"),
+        ("thread_limit",   "1.5",  "is not a whole number"),
+        ("thread_limit",   "0",    "must be more than 0"),
+        ("watch_interval", '"1"',  "is not a number"),
+        ("watch_interval", "true", "is not a number"),
+        ("deadline",       "-1",   "must be more than 0"),
+    ])
+    def test_a_bad_value_is_refused(self, key: str, value: str, message: str) -> None:
+        with pytest.raises(ConfigError, match=message):
+            Settings.from_text(settings_text(**{key: value}), SOURCE)
 
 
-def mail(body: str) -> str:
-    return f"{MICROSPACE_HEADER}[mail]\n{body}"
+class TestRegistration:
+    def test_it_round_trips(self, tmp_path: Path) -> None:
+        registration = Registration("a/b", datetime(2027, 1, 2, 9, 0, tzinfo=OFFSET), alias_of="c")
+        (path := tmp_path / "mailbox.toml").write_text(registration.to_text(), encoding="utf-8")
+
+        assert Registration.from_path(path) == registration
+
+    def test_it_is_written_aligned_without_the_missing_alias(self) -> None:
+        text = Registration("a", datetime(2027, 1, 2, 9, 0, tzinfo=OFFSET)).to_text()
+        assert text == 'format     = "fx-macromail-mailbox"\nversion    = 1\naddress    = "a"\nregistered = 2027-01-02T09:00:00+11:00\n'
+
+    def test_a_time_without_an_offset_is_refused(self, tmp_path: Path) -> None:
+        (path := tmp_path / "mailbox.toml").write_text('format = "fx-macromail-mailbox"\nversion = 1\naddress = "a"\nregistered = 2027-01-02T09:00:00\n', encoding="utf-8")
+
+        with pytest.raises(ConfigError, match="'registered' has no offset"):
+            Registration.from_path(path)
+
+    def test_a_bad_address_is_refused(self, tmp_path: Path) -> None:
+        (path := tmp_path / "mailbox.toml").write_text('format = "fx-macromail-mailbox"\nversion = 1\naddress = "A"\nregistered = 2027-01-02T09:00:00+11:00\n', encoding="utf-8")
+
+        with pytest.raises(ConfigError, match="'address': 'A' is not a valid address"):
+            Registration.from_path(path)
+
+    def test_a_registered_that_is_no_time_is_refused(self, tmp_path: Path) -> None:
+        (path := tmp_path / "mailbox.toml").write_text('format = "fx-macromail-mailbox"\nversion = 1\naddress = "a"\nregistered = "today"\n', encoding="utf-8")
+
+        with pytest.raises(ConfigError, match="is not a date-time with offset"):
+            Registration.from_path(path)
 
 
-def test_round_trip(tmp_path: Path) -> None:
-    path    = tmp_path / "config.toml"
-    section = MicroboxConfig("mica").to_section()
-    path.write_text(MICROSPACE_HEADER + section, encoding="utf-8")
+class TestIdentityFile:
+    @pytest.mark.parametrize("office", [None, Path("/po")])
+    def test_it_round_trips(self, tmp_path: Path, office: Path | None) -> None:
+        identity = IdentityFile("a/b", office)
+        (path := tmp_path / ".macromail").write_text(identity.to_text(), encoding="utf-8")
 
-    assert section.startswith("[mail]\n# This microspace's mail, in .microspace/mail/")
-    assert section.endswith('address = "mica"\n')
-    assert "{{" not in section
-    assert MicroboxConfig.from_path(path) == MicroboxConfig("mica")
+        assert IdentityFile.from_path(path) == identity
 
+    def test_a_relative_post_office_is_refused(self, tmp_path: Path) -> None:
+        (path := tmp_path / ".macromail").write_text('format = "fx-macromail-identity"\nversion = 1\naddress = "a"\npost-office = "po"\n', encoding="utf-8")
 
-def test_unknown_keys_are_ignored() -> None:
-    assert MicroboxConfig.from_toml(mail('address = "mica"\nfuture = 1\n') + "[toolbox]\nrules = []\n").address == "mica"
+        with pytest.raises(ConfigError, match="not an absolute path"):
+            IdentityFile.from_path(path)
 
-
-@pytest.mark.parametrize(("text", "message"), [
-    ("address = ",                    "invalid TOML"),
-    (MICROSPACE_HEADER,               r"no address in \[mail\]"),
-    (mail("address = 7"),             "must be a string, not int"),
-    (mail('address = "Bad-1"'),       "invalid address"),
-    (f"{MICROSPACE_HEADER}mail = 1",  r"mail must be a table, \[mail\]"),
-    ('[mail]\naddress = "mica"',      r'not a version 2 fx-microspace-config file: it needs format = "fx-microspace-config" and version = 2, not None and None'),
-    ('format = "fx-microspace-config"\nversion = 1\n[mail]\naddress = "mica"', "not 'fx-microspace-config' and 1"),
-    ('format = "fx-macrospace-config"\nversion = 2\n[mail]\naddress = "mica"', "not a version 2 fx-microspace-config file"),
-])
-def test_bad_config(text: str, message: str) -> None:
-    with pytest.raises(ConfigError, match=message):
-        MicroboxConfig.from_toml(text)
-
-
-def test_unreadable_config(tmp_path: Path) -> None:
-    (tmp_path / "missing.toml").mkdir()
-    (tmp_path / "binary.toml").write_bytes(b"\xff\xfe")
-
-    for name in ("missing.toml", "binary.toml", "absent.toml"):
-        with pytest.raises(ConfigError, match="unreadable"):
-            MicroboxConfig.from_path(tmp_path / name)
-
-
-RECIPIENT = "2026-11-06-130102+1100"
-
-
-@pytest.mark.parametrize("text", [RECIPIENT, "2026-11-04-212724+1100-rename-convo", "x", "a.b_c"])
-def test_valid_conversation_ids(text: str) -> None:
-    assert conversation_id(text) == text
-
-
-@pytest.mark.parametrize("text", ["", "a b", 'a"b', "a\\b", "a/b", ".hidden", "a\x00b", "a\x7f", "tab\there"])
-def test_invalid_conversation_ids(text: str) -> None:
-    with pytest.raises(ConfigError, match="invalid conversation id"):
-        conversation_id(text)
-
-
-@pytest.mark.parametrize("nominated", [False, True])
-def test_a_local_config_round_trip(tmp_path: Path, nominated: bool) -> None:
-    path = tmp_path / "config.local.toml"
-    path.write_text(MICROSPACE_HEADER + LocalConfig(RECIPIENT, nominated).to_section(), encoding="utf-8")
-
-    assert f'recipient = "{RECIPIENT}"\n' in (text := path.read_text(encoding="utf-8"))
-    assert text.endswith(f"nominated = {str(nominated).lower()}\n")
-    assert LocalConfig.from_path(path) == LocalConfig(RECIPIENT, nominated)
-
-
-def test_a_local_config_without_nominated_is_followed() -> None:
-    assert LocalConfig.from_toml(mail(f'recipient = "{RECIPIENT}"\n')) == LocalConfig(RECIPIENT, nominated=False)
-
-
-def test_no_local_config_or_no_mail_in_it_is_no_recipient(tmp_path: Path) -> None:
-    assert LocalConfig.from_path(tmp_path / "config.local.toml") == LocalConfig()
-    assert LocalConfig.from_toml(MICROSPACE_HEADER) == LocalConfig()
-    assert LocalConfig().to_section() == ""
-
-
-def test_a_local_config_of_another_version_is_refused() -> None:
-    with pytest.raises(ConfigError, match="not a version 2 fx-microspace-config file"):
-        LocalConfig.from_toml(f'recipient = "{RECIPIENT}"\n')
-
-
-def test_an_unreadable_local_config(tmp_path: Path) -> None:
-    path = tmp_path / "config.local.toml"
-    path.write_bytes(b"\xff")
-
-    with pytest.raises(ConfigError, match="unreadable"):
-        LocalConfig.from_path(path)
-
-
-@pytest.mark.parametrize(("text", "message"), [
-    ("recipient = 7",     "the recipient must be a string, not int"),
-    ('recipient = "a b"', "invalid recipient 'a b'"),
-    ("recipient = ",      "invalid TOML"),
-    ('nominated = "yes"', "nominated must be true or false, not str"),
-])
-def test_bad_local_configs(text: str, message: str) -> None:
-    with pytest.raises(ConfigError, match=message):
-        LocalConfig.from_toml(mail(text))
-
-
-def test_a_missing_tracked_config_is_unreadable(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match="unreadable"):
-        MicroboxConfig.from_path(tmp_path / "config.toml")
-
-
-@pytest.mark.parametrize(("text", "message"), [
-    ('recipient = "x"',             "no address"),
-    ('address = 7\nrecipient = "x"', "the address must be a string, not int"),
-])
-def test_bad_addresses(text: str, message: str) -> None:
-    with pytest.raises(ConfigError, match=message):
-        MicroboxConfig.from_toml(mail(text))
-
-
-def test_aliases_are_read_and_the_narrower_table_wins_whole() -> None:
-    broad  = MailSettings.from_toml(f'{MICROSPACE_HEADER}[mail.aliases]\na = "b"\n')
-    narrow = MailSettings.from_toml(f'{MICROSPACE_HEADER}[mail.aliases]\nc = "d"\n')
-
-    assert broad.aliases == {"a": "b"}
-    assert broad.over(narrow).aliases == {"c": "d"}
-    assert broad.over(MailSettings()).aliases == {"a": "b"}
-    assert MailSettings.from_toml(MICROSPACE_HEADER).aliases is None
-
-
-@pytest.mark.parametrize("body", ['[mail.aliases]\na = 3\n', '[mail.aliases]\n"a b" = "c"\n', '[mail.aliases]\na = "c d"\n', '[mail]\naliases = "x"\n'])
-def test_a_bad_alias_table_is_refused(body: str) -> None:
-    with pytest.raises(ConfigError, match="alias"):
-        MailSettings.from_toml(f"{MICROSPACE_HEADER}{body}")
+    def test_strings_are_written_as_toml_strings(self) -> None:
+        assert toml_lines({"a": 'x "y" é'}) == 'a = "x \\"y\\" é"\n'

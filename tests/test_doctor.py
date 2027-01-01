@@ -1,350 +1,233 @@
-import os
-import time
+"""
+The doctor: a sound post office, then each thing it reports, from the user's config and the settings to the identity file in use.
+"""
 
-from collections.abc import Iterable
-from pathlib         import Path
+from datetime import UTC, datetime
+from pathlib  import Path
 
 import pytest
 
-from conftest import MACROSPACE_HEADER, Space, Spaces, envelope_text, make_macrospace, microspace_config, write_config
+from fx_macromail.config     import Registration, user_config_path
+from fx_macromail.doctor     import Doctor, Finding, Level
+from fx_macromail.identity   import Identity
+from fx_macromail.mail       import Mail
+from fx_macromail.mailbox    import alias
+from fx_macromail.postoffice import PostOffice
 
-from fx_macromail.doctor   import Finding, Level, check_microbox, check_settings, examine_microbox, examine_tree
-from fx_macromail.microbox import OUTBOX_WAIT_SECONDS, STALE_PART_SECONDS, MicroboxLock
-from fx_macromail.settings import SettingsSource, user_config_dir
-
-
-ID = "20261031094458-mica-macs.md"
-
-
-def lines(findings: Iterable[Finding]) -> list[str]:
-    return [finding.to_line() for finding in findings]
+from test_mail import HELLO, mail_of
 
 
-@pytest.fixture
-def settings() -> Path:
-    path = user_config_dir() / "macrospace.toml"
-    path.parent.mkdir(parents=True)
-    path.write_text(f'{MACROSPACE_HEADER}exclude = [".*", "__*", "node_modules", "target"]\n', encoding="utf-8")
-    return path
-
-
-def source(path: Path) -> SettingsSource:
-    return SettingsSource((path,))
+REGISTERED = datetime(2026, 11, 9, tzinfo=UTC)
 
 
 @pytest.fixture
-def box(spaces: Spaces) -> Space:
-    return spaces.new("mica", "mica")
+def me(office: PostOffice, tmp_path: Path) -> Mail:
+    return mail_of(office, tmp_path, "fx/me")
 
 
-class TestFinding:
-    def test_labels_line_up(self) -> None:
-        assert [finding.to_line() for finding in (Finding.ok("a"), Finding.warning("b"), Finding.error("c"))] == [
-            "ok:      a",
-            "warning: b",
-            "error:   c",
+def examined(office: PostOffice, identity: Path | None = None) -> list[Finding]:
+    return [*Doctor(office, identity).examine()]
+
+
+def of_level(findings: list[Finding], level: Level) -> list[str]:
+    return [finding.message for finding in findings if finding.level is level]
+
+
+def registered(office: PostOffice, address: str, alias_of: str | None) -> None:
+    mailbox = office.mailbox(address)
+    mailbox.folder.mkdir(parents=True)
+    mailbox.registration_path.write_text(Registration(address, REGISTERED, alias_of).to_text(), encoding="utf-8")
+
+
+def test_a_finding_is_a_labelled_line() -> None:
+    assert Finding.warning("look").to_line() == "warning: look"
+    assert Finding.error("bad").to_line()    == "error:   bad"
+    assert Finding.ok("fine").to_line()      == "ok:      fine"
+
+
+class TestSound:
+    def test_a_sound_post_office_is_all_ok(self, office: PostOffice, me: Mail, tmp_path: Path) -> None:
+        alias(office.mailboxes, "fx/boss", me.mailbox)
+        mail_of(office, tmp_path, "fx/you").send("fx/boss", HELLO)
+
+        findings = examined(office)
+
+        assert of_level(findings, Level.OK) == [
+            f"{user_config_path()}: every setting is there",
+            f"{office.config_path}: every setting is there",
+            "fx/boss: an alias of fx/me",
+            "fx/me: registered, with its folders and mail in order",
+            "fx/you: registered, with its folders and mail in order",
+            "no identity file is in use",
+        ]
+        assert len(findings) == 6
+
+    def test_a_folder_that_is_no_post_office_is_the_only_finding(self, tmp_path: Path) -> None:
+        office = PostOffice.locate(tmp_path / "none", None)
+        assert of_level(examined(office), Level.ERROR) == [f"{office.root} is not a post office: run `macromail init` to make one"]
+
+
+class TestUserConfig:
+    def test_no_user_config_is_an_error_naming_init(self, office: PostOffice) -> None:
+        user_config_path().unlink()
+        assert of_level(examined(office), Level.ERROR) == [f"no user config {user_config_path()}: run `macromail init` to make it"]
+
+    def test_a_bad_user_setting_is_an_error(self, office: PostOffice) -> None:
+        user_config_path().write_text(user_config_path().read_text(encoding="utf-8").replace("log-keep-days = 30", "log-keep-days = 0"), encoding="utf-8")
+        assert of_level(examined(office), Level.ERROR) == [f"{user_config_path()}: 'log-keep-days' must be more than 0"]
+
+
+class TestSettingsAndMailboxes:
+    def test_a_missing_setting_is_an_error(self, office: PostOffice) -> None:
+        text = office.config_path.read_text(encoding="utf-8")
+        office.config_path.write_text("\n".join(line for line in text.splitlines() if not line.startswith("thread-limit")), encoding="utf-8")
+
+        assert of_level(examined(office), Level.ERROR) == [f"{office.config_path}: the setting 'thread-limit' is missing"]
+
+    def test_a_missing_config_file_is_an_error(self, office: PostOffice) -> None:
+        office.config_path.unlink()
+        assert of_level(examined(office), Level.ERROR) == [f"{office.root} is not a post office: run `macromail init` to make one"]
+
+    def test_a_bad_or_misplaced_registration_is_an_error(self, office: PostOffice, me: Mail) -> None:
+        registered(office, "fx/you", None)
+        office.mailbox("fx/you").registration_path.write_text(Registration("fx/me", REGISTERED).to_text(), encoding="utf-8")
+        me.mailbox.registration_path.write_text("not toml [", encoding="utf-8")
+
+        errors = of_level(examined(office), Level.ERROR)
+
+        assert errors[0].startswith(f"{me.mailbox.registration_path}: can't be read:")
+        assert errors[1] == f"{office.mailbox('fx/you').registration_path} registers fx/me, not fx/you"
+
+    def test_an_alias_of_an_alias_or_of_no_one_is_an_error(self, office: PostOffice, me: Mail) -> None:
+        alias(office.mailboxes, "fx/boss", me.mailbox)
+        registered(office, "fx/chain", "fx/boss")
+        registered(office, "fx/ghost", "fx/nobody")
+
+        assert of_level(examined(office), Level.ERROR) == [
+            "fx/chain is an alias of fx/boss, which is an alias too, so mail for it can't be delivered",
+            "fx/ghost is an alias of fx/nobody, which can't be used: fx/nobody is not a registered address",
         ]
 
-
-class TestSettings:
-    def test_good_settings(self, settings: Path) -> None:
-        assert lines(check_settings(source(settings))) == [f"ok:      settings: exclude .*, __*, node_modules, target (from {settings})"]
-
-    def test_settings_that_exclude_nothing(self, settings: Path) -> None:
-        settings.write_text(f"{MACROSPACE_HEADER}exclude = []\n", encoding="utf-8")
-        assert lines(check_settings(source(settings))) == [f"ok:      settings: exclude nothing (from {settings})"]
-
-    def test_missing_settings_are_the_shipped_defaults(self, settings: Path) -> None:
-        settings.unlink()
-        assert lines(check_settings(source(settings))) == ["ok:      settings: exclude .*, __*, node_modules, target (from the shipped defaults)"]
-
-    def test_bad_settings(self, settings: Path) -> None:
-        settings.write_text("exclude = []\n", encoding="utf-8")
-        assert lines(check_settings(source(settings)))[0].startswith(f"error:   {settings}: not a version 2 fx-macrospace-config file")
-
-
-class TestMicrobox:
-    def test_a_healthy_microbox(self, box: Space) -> None:
-        assert lines(check_microbox(box.root)) == [
-            f"ok:      {box.microbox.config_path}: address mica",
-            f"ok:      {box.microbox.directory}: no mover has run here yet",
-        ]
-
-    def test_the_local_config_recipient_is_shown(self, box: Space) -> None:
-        box.microbox.set_recipient("one")
-        assert f"ok:      {box.microbox.local_config_path}: recipient one" in lines(check_microbox(box.root))
-
-    def test_a_broken_local_config(self, box: Space) -> None:
-        write_config(box, "[mail]\nrecipient = 7\n", local=True)
-        assert f"warning: {box.microbox.local_config_path}: the recipient must be a string, not int: the microspace has no recipient until it is fixed, e.g. with `fx-macromail recipient --set ID`" in lines(check_microbox(box.root))
-
-    def test_an_address_set_in_a_broader_file_is_the_microspaces(self, box: Space, spaces: Spaces) -> None:
-        make_macrospace(spaces.directory)
-        broad = spaces.directory / ".macrospace" / "microspace.toml"
-        broad.write_text(microspace_config('[mail]\naddress = "shared"\n'), encoding="utf-8")
-        box.microbox.config_path.unlink()
-
-        assert f"ok:      {broad}: address shared" in lines(check_microbox(box.root))
-
-    def test_whether_a_mover_is_running(self, box: Space) -> None:
-        lock = MicroboxLock.acquire(box.microbox.lock_path)
-        assert lock is not None
+    def test_a_missing_or_unwritable_mail_folder_is_an_error(self, me: Mail, office: PostOffice) -> None:
+        me.mailbox.archive.rmdir()
+        me.mailbox.sent.chmod(0o500)
 
         try:
-            assert lines(check_microbox(box.root))[-1] == f"ok:      {box.microbox.directory}: a mover is running here"
+            errors = of_level(examined(office), Level.ERROR)
 
         finally:
-            lock.release()
+            me.mailbox.sent.chmod(0o700)
 
-        assert lines(check_microbox(box.root))[-1] == f"ok:      {box.microbox.directory}: no mover is running here"
+        assert errors == [f"{me.mailbox.sent}/ can't be listed or written, so fx/me can't get, read or file mail", f"{me.mailbox.archive}/ is missing, so fx/me can't get or file mail"]
 
-    def test_an_unreadable_lock_is_a_warning(self, box: Space) -> None:
-        box.microbox.lock_path.touch()
-        box.microbox.lock_path.chmod(0o000)
-
-        assert lines(check_microbox(box.root))[-1].startswith(f"warning: cannot check {box.microbox.lock_path}: ")
-
-    def test_not_a_directory(self, tmp_path: Path) -> None:
-        assert lines(check_microbox(tmp_path / "nowhere")) == [f"error:   {tmp_path / 'nowhere'} is not a directory"]
-
-    def test_no_mail(self, spaces: Spaces) -> None:
-        plain = spaces.new("plain")
-        assert lines(check_microbox(plain.root)) == [f"error:   {plain.root} has no .microspace/mail/: run `fx-macromail init --microbox DIR` to set one up"]
-
-    def test_a_mail_folder_that_is_a_file(self, spaces: Spaces) -> None:
-        plain = spaces.new("plain")
-        (plain.root / ".microspace" / "mail").touch()
-        assert lines(check_microbox(plain.root)) == [f"error:   {plain.root / '.microspace' / 'mail'} is not a directory"]
-
-    def test_a_missing_config_and_everything_else_is_still_checked(self, box: Space) -> None:
-        box.microbox.config_path.unlink()
-        box.microbox.inbox.rmdir()
-
-        assert lines(check_microbox(box.root)) == [
-            f"error:   {box.microbox.config_path} is missing, so the microspace has no address: run `fx-macromail init --microbox {box.root}` to add one",
-            f"warning: {box.microbox.inbox}/ is missing: the mover or a mail command will create it",
-            f"ok:      {box.microbox.directory}: no mover has run here yet",
-        ]
-
-    @pytest.mark.parametrize(("body", "error"), [
-        ("[mail]\naddress = 7\n", "the address must be a string, not int"),
-        ("[toolbox]\n",           "no address in [mail], here or in a broader config"),
-        ("mail = 7\n",            "mail must be a table, [mail]"),
-    ])
-    def test_a_bad_config(self, box: Space, body: str, error: str) -> None:
-        write_config(box, body)
-        findings = [*check_microbox(box.root)]
-
-        assert findings[0] == Finding.error(f"{box.microbox.config_path}: {error}")
-        assert [finding.level for finding in findings] == [Level.ERROR, Level.OK]
-
-    def test_a_config_of_another_version(self, box: Space) -> None:
-        box.microbox.config_path.write_text('[mail]\naddress = "mica"\n', encoding="utf-8")
-        assert lines(check_microbox(box.root))[0].startswith(f"error:   {box.microbox.config_path}: not a version 2 fx-microspace-config file")
-
-    def test_folders_that_are_files_or_read_only_are_errors(self, box: Space) -> None:
-        box.microbox.archive.rmdir()
-        box.microbox.archive.touch()
-        box.microbox.outbox.chmod(0o500)
+    def test_a_folder_that_cant_be_listed_is_reported_once(self, me: Mail, office: PostOffice) -> None:
+        me.mailbox.inbox.chmod(0o000)
 
         try:
-            assert lines(check_microbox(box.root))[1:3] == [
-                f"error:   {box.microbox.outbox} is not writable: the mover cannot use it",
-                f"error:   {box.microbox.archive} is not a directory: the mover cannot use the mail",
-            ]
+            findings = examined(office)
 
         finally:
-            box.microbox.outbox.chmod(0o700)
+            me.mailbox.inbox.chmod(0o700)
 
-    def test_a_read_only_microbox_is_an_error(self, box: Space) -> None:
-        box.microbox.directory.chmod(0o500)
+        assert of_level(findings, Level.ERROR) == [f"{me.mailbox.inbox}/ can't be listed or written, so fx/me can't get, read or file mail"]
+
+    def test_a_folder_that_can_be_written_but_not_listed_is_an_error(self, me: Mail, office: PostOffice) -> None:
+        me.mailbox.inbox.chmod(0o300)
 
         try:
-            assert lines(check_microbox(box.root))[0] == f"error:   {box.microbox.directory} is not writable: the mover cannot use it"
+            findings = examined(office)
 
         finally:
-            box.microbox.directory.chmod(0o700)
+            me.mailbox.inbox.chmod(0o700)
 
-    def test_a_missing_gitignore(self, box: Space) -> None:
-        box.microbox.gitignore_path.unlink()
-        assert f"warning: {box.microbox.gitignore_path} is missing: it should ignore .lock and .*.part, so the mover's lock and part files are never committed" in lines(check_microbox(box.root))
-
-    def test_a_gitignore_missing_a_pattern(self, box: Space) -> None:
-        box.microbox.gitignore_path.write_text(".lock\n", encoding="utf-8")
-        assert f"warning: {box.microbox.gitignore_path} should also ignore .*.part, so the mover's lock and part files are never committed" in lines(check_microbox(box.root))
-
-    def test_an_unreadable_gitignore(self, box: Space) -> None:
-        box.microbox.gitignore_path.write_bytes(b"\xff")
-        found = lines(check_microbox(box.root))
-        assert any(line.startswith(f"warning: cannot read {box.microbox.gitignore_path}: ") for line in found)
-        assert not any("is missing" in line for line in found)
-
-    @pytest.mark.parametrize("text", [None, "/secrets/\n"])
-    def test_a_microspace_gitignore_not_ignoring_the_local_config(self, box: Space, text: str | None) -> None:
-        path = box.microbox.space_gitignore_path
-
-        if text is None:
-            path.unlink()
-
-        else:
-            path.write_text(text, encoding="utf-8")
-
-        assert f"warning: {path} should ignore /config.local.toml, so the recipient, local to this checkout, is never committed" in lines(check_microbox(box.root))
-
-    def test_an_unreadable_microspace_gitignore(self, box: Space) -> None:
-        box.microbox.space_gitignore_path.write_bytes(b"\xff")
-        assert any(line.startswith(f"warning: cannot read {box.microbox.space_gitignore_path}: ") for line in lines(check_microbox(box.root)))
-
-    def test_stale_part_files(self, box: Space) -> None:
-        microbox = box.microbox
-        stale    = [microbox.inbox / ".a.md.1.part", microbox.outbox / ".c.md.1.part", microbox.space / ".config.local.toml.1.part"]
-        fresh    = microbox.inbox / ".b.md.1.part"
-        old      = time.time() - STALE_PART_SECONDS - 5
-
-        for part in stale:
-            part.touch()
-            os.utime(part, (old, old))
-
-        fresh.touch()
-
-        assert [line for line in lines(check_microbox(box.root)) if "interrupted write" in line] == [
-            f"warning: {part} is left from an interrupted write: the mover removes it when it starts" for part in stale
-        ]
-
-    def test_a_part_file_that_vanishes_is_skipped(self, box: Space) -> None:
-        (box.microbox.inbox / ".a.md.1.part").symlink_to(box.root / "nowhere")
-        assert len(lines(check_microbox(box.root))) == 2
+        assert of_level(findings, Level.ERROR) == [f"{me.mailbox.inbox}/ can't be listed or written, so fx/me can't get, read or file mail"]
 
 
-class TestOutbox:
-    def test_a_message_that_has_waited_over_a_minute(self, box: Space) -> None:
-        waiting = box.post("waiting.md", envelope_text("mica", "macs"))
-        box.post("fresh.md", envelope_text("mica", "macs"))
-        old = time.time() - OUTBOX_WAIT_SECONDS - 5
-        os.utime(waiting, (old, old))
+class TestContents:
+    def test_a_presence_file_in_another_format_is_an_error_since_the_mail_commands_refuse_it(self, me: Mail, office: PostOffice) -> None:
+        me.mailbox.presence_path.write_text("state = 1\n", encoding="utf-8")
 
-        assert [line for line in lines(check_microbox(box.root)) if "waited in the outbox" in line] == [
-            f"warning: {waiting} has waited in the outbox for over a minute, so it is not being delivered: it is held (a finding above says why), or no mover is running"
-        ]
+        [error] = of_level(examined(office), Level.ERROR)
 
-    def test_messages_that_will_be_held(self, box: Space) -> None:
-        box.post("1-bad.md",   "no envelope\n")
-        box.post("2-wrong.md", envelope_text("macs", "mics"))
-        box.post("3-self.md",  envelope_text("mica", "mica"))
-        box.post("4-good.md",  envelope_text("mica", "macs"))
-        box.post(".5-draft.md", "")
-        box.post("6-notes.txt", "")
-        (box.microbox.outbox / "7-folder.md").mkdir()
-        (box.microbox.outbox / "8-link.md").symlink_to(box.microbox.outbox / "4-good.md")
-        outbox = box.microbox.outbox
+        assert error.startswith(f"{me.mailbox.presence_path}: its format is None")
+        assert error.endswith(": the mail commands refuse to start for fx/me until it is set again")
 
-        assert lines(check_microbox(box.root))[1:-1] == [
-            f"warning: {outbox / '1-bad.md'} will be held: bad envelope: no front matter: the first line must be ---",
-            f"warning: {outbox / '2-wrong.md'} will be held: from is 'macs', but this outbox belongs to 'mica'",
-            f"warning: {outbox / '3-self.md'} will be held: it is addressed to its own sender",
-            f"warning: {outbox / '6-notes.txt'} is not a message (a regular .md file), so the mover ignores it",
-            f"warning: {outbox / '7-folder.md'} is not a message (a regular .md file), so the mover ignores it",
-            f"warning: {outbox / '8-link.md'} is not a message (a regular .md file), so the mover ignores it",
-        ]
-
-    def test_without_an_address_only_envelopes_are_checked(self, box: Space) -> None:
-        box.microbox.config_path.unlink()
-        box.post("1-bad.md",   "no envelope\n")
-        box.post("2-wrong.md", envelope_text("macs", "mics"))
-
-        assert [line.split(" will")[0] for line in lines(check_microbox(box.root)) if "will be held" in line] == [f"warning: {box.microbox.outbox / '1-bad.md'}"]
-
-    def test_an_unreadable_message(self, box: Space) -> None:
-        box.post(ID, envelope_text("mica", "macs")).chmod(0o000)
-        assert lines(check_microbox(box.root))[1].startswith(f"warning: cannot read {box.microbox.outbox / ID}: ")
-
-    def test_an_unreadable_outbox_is_skipped(self, box: Space) -> None:
-        box.post(ID, "no envelope\n")
-        box.microbox.outbox.chmod(0o000)
+    def test_a_presence_file_that_cant_be_opened_is_a_warning(self, me: Mail, office: PostOffice) -> None:
+        me.mailbox.presence_path.write_text("state = 1\n", encoding="utf-8")
+        me.mailbox.presence_path.chmod(0o000)
 
         try:
-            assert not any(ID in line for line in lines(check_microbox(box.root)))
+            findings = examined(office)
 
         finally:
-            box.microbox.outbox.chmod(0o700)
+            me.mailbox.presence_path.chmod(0o600)
+
+        [warning] = of_level(findings, Level.WARNING)
+        assert warning.startswith(f"{me.mailbox.presence_path} can't be read (")
+        assert warning.endswith("): fx/me's presence isn't known")
+        assert of_level(findings, Level.ERROR) == []
+
+    def test_a_message_that_cant_be_read_is_an_error(self, me: Mail, office: PostOffice) -> None:
+        (bad := me.mailbox.inbox / "bad.md").write_bytes(b"\xff")
+        assert of_level(examined(office), Level.ERROR) == [f"{bad} can't be read: not UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"]
+
+    def test_a_message_filed_away_while_it_looks_is_no_finding(self, me: Mail, office: PostOffice, monkeypatch: pytest.MonkeyPatch) -> None:
+        (gone := me.mailbox.inbox / "gone.md").write_text("x", encoding="utf-8")
+        read_bytes = Path.read_bytes
+
+        def filed_away(path: Path) -> bytes:
+            if path == gone:
+                raise FileNotFoundError(path)
+
+            return read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", filed_away)
+
+        assert of_level(examined(office), Level.ERROR) == []
+
+    def test_part_files_are_warned_of_wherever_they_are(self, me: Mail, office: PostOffice) -> None:
+        parts = [office.root / ".config.toml.1.part", me.mailbox.folder / ".mailbox.toml.2.part", me.mailbox.inbox / ".x.md.3.part"]
+
+        for part in parts:
+            part.write_text("", encoding="utf-8")
+
+        (me.mailbox.sent / ".hidden.md").write_text("", encoding="utf-8")
+
+        assert of_level(examined(office), Level.WARNING) == [f"{part} is left from an interrupted write, or a write is in progress; if it stays, it can be removed" for part in parts]
 
 
-class TestExamine:
-    def test_a_microbox_checks_the_settings_first(self, settings: Path, box: Space) -> None:
-        settings.write_text("exclude = 7\n", encoding="utf-8")
-        assert [finding.level for finding in examine_microbox(source(settings), box.root)] == [Level.ERROR, Level.OK, Level.OK]
+class TestStrays:
+    def test_each_kind_of_stray_is_a_warning_and_mailboxes_in_mailboxes_are_not(self, office: PostOffice, me: Mail, tmp_path: Path) -> None:
+        registered(office, "fx/me/sub", None)
+        (office.mailboxes / "fx" / "empty" / "deeper").mkdir(parents=True)
+        (office.mailboxes / "Bad").mkdir()
+        (office.mailboxes / "inbox").mkdir()
+        (office.mailboxes / "fx" / "link").symlink_to(tmp_path)
+        (office.mailboxes / "fx" / "linked").mkdir()
+        (office.mailboxes / "fx" / "linked" / "mailbox.toml").symlink_to(me.mailbox.registration_path)
 
-    def test_a_tree(self, settings: Path, spaces: Spaces) -> None:
-        mica, macs = spaces.new("mica", "mica"), spaces.new("macs", "macs")
-        mica.post(ID, envelope_text("mica", "macs"))
-        mica.post("lost.md", envelope_text("mica", "isos"))
-
-        assert lines(examine_tree(source(settings), spaces.directory)) == [
-            f"ok:      settings: exclude .*, __*, node_modules, target (from {settings})",
-            f"ok:      {spaces.directory}: found 2 microspaces with mail",
-            f"ok:      {macs.microbox.config_path}: address macs",
-            f"ok:      {macs.microbox.directory}: no mover has run here yet",
-            f"ok:      {mica.microbox.config_path}: address mica",
-            f"warning: {mica.microbox.outbox / 'lost.md'} will be held: no microspace found has the address 'isos'",
-            f"ok:      {mica.microbox.directory}: no mover has run here yet",
+        assert of_level(examined(office), Level.WARNING) == [
+            f"{office.mailboxes / 'Bad'} is a stray: 'Bad' can't be part of an address",
+            f"{office.mailboxes / 'inbox'} is a stray: 'inbox' is reserved for a mailbox's mail, and {office.mailboxes} is no mailbox",
+            f"{office.mailboxes / 'fx' / 'empty'} is a stray: no mailbox is in it",
+            f"{office.mailboxes / 'fx' / 'link'} is a symbolic link, which no mailbox may be",
+            f"{office.mailboxes / 'fx' / 'linked' / 'mailbox.toml'} is a symbolic link, which no registration may be, so {office.mailboxes / 'fx' / 'linked'} is no mailbox",
         ]
 
-    def test_a_tree_of_one(self, settings: Path, box: Space) -> None:
-        assert lines(examine_tree(source(settings), box.root))[1] == f"ok:      {box.root}: found 1 microspace with mail"
 
-    def test_duplicate_addresses_and_broken_configs(self, settings: Path, spaces: Spaces) -> None:
-        one, two, broken = spaces.new("one", "twin"), spaces.new("two", "twin"), spaces.new("broken", "brkn")
-        write_config(broken, "[mail]\naddress = ")
-        found = lines(examine_tree(source(settings), spaces.directory))
+class TestIdentity:
+    def test_an_identity_naming_a_registered_address_is_ok(self, me: Mail, office: PostOffice, tmp_path: Path) -> None:
+        path = tmp_path / "ids" / "fx-me" / ".macromail"
+        assert of_level(examined(office, path), Level.OK)[-1] == f"the identity file {path}: fx/me"
 
-        assert f"error:   the address twin is also claimed by {two.root}: none of them can send or receive" in found
-        assert f"error:   the address twin is also claimed by {one.root}: none of them can send or receive" in found
-        assert any(line.startswith(f"error:   {broken.microbox.config_path}: ") for line in found)
+    def test_an_identity_for_another_post_office_is_a_warning(self, me: Mail, office: PostOffice, tmp_path: Path) -> None:
+        Identity(path := tmp_path / "elsewhere", "fx/me", tmp_path / "other").write_new()
+        assert of_level(examined(office, path), Level.WARNING) == [f"the identity file {path} names the post office {tmp_path / 'other'}, not {office.root}"]
 
-    def test_a_tree_it_may_not_look_all_through(self, settings: Path, spaces: Spaces) -> None:
-        shut = spaces.new("shut")
-        spaces.new("shut/box", "box")
-        spaces.new("open", "open")
-        shut.root.chmod(0)
+    def test_an_identity_naming_no_one_or_unreadable_is_an_error(self, office: PostOffice, tmp_path: Path) -> None:
+        Identity(nobody := tmp_path / "nobody", "fx/nobody").write_new()
+        (broken := tmp_path / "broken").write_text("not toml [", encoding="utf-8")
 
-        try:
-            found = lines(examine_tree(source(settings), spaces.directory))
+        assert of_level(examined(office, nobody), Level.ERROR) == [f"the identity file {nobody} can't be used: fx/nobody is not a registered address"]
+        assert of_level(examined(office, broken), Level.ERROR)[0].startswith(f"the identity file {broken} can't be used: {broken}: can't be read:")
 
-        finally:
-            shut.root.chmod(0o700)
-
-        assert found[1:3] == [
-            f"warning: not allowed to look in {shut.root}, so any microspaces under it are left out (a sandbox may be denying it)",
-            f"ok:      {spaces.directory}: found 1 microspace with mail",
-        ]
-
-    def test_an_empty_tree(self, settings: Path, spaces: Spaces) -> None:
-        spaces.new("plain")
-        assert lines(examine_tree(source(settings), spaces.directory))[1:] == [f"warning: no microspaces with mail in or under {spaces.directory}: run `fx-macromail init --microbox DIR` to set one up"]
-
-    def test_a_root_that_is_not_a_directory(self, settings: Path, tmp_path: Path) -> None:
-        assert lines(examine_tree(source(settings), tmp_path / "nowhere"))[1:] == [f"error:   {tmp_path / 'nowhere'} is not a directory"]
-
-    def test_bad_settings_still_walk_with_the_shipped_patterns(self, settings: Path, spaces: Spaces) -> None:
-        settings.write_text(f"{MACROSPACE_HEADER}exclude = 7\n", encoding="utf-8")
-        spaces.new("mica", "mica")
-        spaces.new(".hidden/macs", "macs")
-        found = lines(examine_tree(source(settings), spaces.directory))
-
-        assert found[0].startswith("error:   ")
-        assert found[1] == f"warning: walking {spaces.directory} with the shipped exclude patterns instead: .*, __*, node_modules, target"
-        assert found[2] == f"ok:      {spaces.directory}: found 1 microspace with mail"
-
-
-def test_doctor_creates_nothing(box: Space) -> None:
-    box.microbox.inbox.rmdir()
-    before = sorted(box.root.rglob("*"))
-    list(check_microbox(box.root))
-    assert sorted(box.root.rglob("*")) == before
-
-
-def test_a_message_to_a_conversation_of_its_own_microspace_is_not_warned_of(spaces: Spaces) -> None:
-    box = spaces.new("mica", "mica")
-    box.post("1-conversation.md", envelope_text("mica", "mica").replace("created:", "to-conversation: 2026-11-07-212456+1100\ncreated:"))
-
-    assert lines(check_microbox(box.root))[1:-1] == []

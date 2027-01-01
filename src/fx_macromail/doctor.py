@@ -1,31 +1,34 @@
 """
-`doctor`: every check a start would make and a few more, reported rather than acted on; nothing is created or changed.
-Each check carries on past the problems it finds, so one run shows everything it can.
+`doctor`: the user's config, the post office's settings, its mailboxes and aliases, stray folders, presence files, messages, part files and the identity file in use, reported rather than acted on.
+Each check carries on past the problems it finds, so one run shows everything it can; nothing is created or changed.
 """
 
 import os
-import time
 
-from collections.abc import Generator, Iterator
+from collections.abc import Iterator
 from dataclasses     import dataclass
 from enum            import StrEnum
 from pathlib         import Path
 from typing          import Self
 
-from .config    import Address, ConfigError, NoAddressError
-from .discovery import AddressBook, Walk, address_book, unreadable_warning
-from .envelope  import Envelope, EnvelopeError
-from .files     import MESSAGE_SUFFIX
-from .microbox  import Microbox, MicroboxLock, gitignore_text, ignores_local_config, missing_mail
-from .settings  import Settings, SettingsSource
-from .templates import patterns
+from .address    import PART, RESERVED
+from .config     import ConfigError, user_config_path
+from .envelope   import Envelope, EnvelopeError
+from .files      import is_message
+from .identity   import Identity
+from .mailbox    import MAIL_FOLDERS, REGISTRATION, Mailbox, MailboxError
+from .postoffice import PostOffice, PostOfficeError
+from .presence   import Presence
+from .userconfig import log_settings
+
+
+PART_SUFFIX = ".part"
 
 
 class Level(StrEnum):
     OK      = "ok"
     WARNING = "warning"
     ERROR   = "error"
-    HINT    = "hint"
 
 
 LABEL_WIDTH = max(len(level) for level in Level) + 2
@@ -48,269 +51,205 @@ class Finding:
     def error(cls, message: str) -> Self:
         return cls(Level.ERROR, message)
 
-    @classmethod
-    def hint(cls, message: str) -> Self:
-        return cls(Level.HINT, message)
-
     def to_line(self) -> str:
         return f"{self.level + ':':<{LABEL_WIDTH}}{self.message}"
 
 
-def examine_settings(source: SettingsSource) -> Iterator[Finding]:
-    """
-    `doctor` alone: the settings only, with a hint about checking microboxes too.
-    """
+@dataclass(frozen=True)
+class Doctor:
+    office:   PostOffice
+    identity: Path | None
 
-    yield from check_settings(source)
-    yield Finding.hint("run `fx-macromail doctor --microbox DIR` to check the mail of the microspace in DIR too, or `--root DIR` for every one in or under it")
+    def examine(self) -> Iterator[Finding]:
+        yield _user_config()
+
+        if not self.office.mailboxes.is_dir():
+            yield Finding.error(f"{self.office.root} is not a post office: run `macromail init` to make one")
+            return
+
+        yield from self._settings()
+        yield from _parts(self.office.root)
+
+        mailboxes = self.office.all_mailboxes()
+
+        for mailbox in mailboxes:
+            yield from self._mailbox(mailbox)
+
+        yield from self._strays({mailbox.folder for mailbox in mailboxes})
+        yield from self._identity()
+
+    def _settings(self) -> Iterator[Finding]:
+        try:
+            self.office.settings()
+
+        except (PostOfficeError, ConfigError) as error:
+            yield Finding.error(str(error))
+            return
+
+        yield Finding.ok(f"{self.office.config_path}: every setting is there")
+
+    def _mailbox(self, mailbox: Mailbox) -> Iterator[Finding]:
+        try:
+            registration = mailbox.registration()
+
+        except (ConfigError, MailboxError) as error:
+            yield Finding.error(str(error))
+            return
+
+        yield from _parts(mailbox.folder)
+
+        if registration.alias_of is not None:
+            yield from self._alias(mailbox, registration.alias_of)
+            return
+
+        problems = [*_folders(mailbox), *_presence(mailbox), *_messages(mailbox), *(part for name in MAIL_FOLDERS for part in _parts(mailbox.folder / name))]
+        yield from problems
+
+        if not problems:
+            yield Finding.ok(f"{mailbox.address}: registered, with its folders and mail in order")
+
+    def _alias(self, mailbox: Mailbox, alias_of: str) -> Iterator[Finding]:
+        owner = Mailbox(mailbox.mailboxes, alias_of)
+
+        try:
+            if owner.registration().alias_of is not None:
+                yield Finding.error(f"{mailbox.address} is an alias of {alias_of}, which is an alias too, so mail for it can't be delivered")
+                return
+
+        except (ConfigError, MailboxError) as error:
+            yield Finding.error(f"{mailbox.address} is an alias of {alias_of}, which can't be used: {error}")
+            return
+
+        yield Finding.ok(f"{mailbox.address}: an alias of {alias_of}")
+
+    def _strays(self, registered: set[Path]) -> Iterator[Finding]:
+        """
+        Every folder under `mailboxes/` is a mailbox, on the way to one, or a mailbox's mail folder; anything else is a stray, which no command uses.
+        """
+
+        on_the_way = {parent for folder in registered for parent in folder.parents}
+
+        for top, folders, _ in os.walk(self.office.mailboxes):
+            here    = Path(top)
+            descend = []
+
+            for name in sorted(folders):
+                path = here / name
+
+                if path.is_symlink():
+                    yield Finding.warning(f"{path} is a symbolic link, which no mailbox may be")
+
+                elif name in RESERVED:
+                    if here not in registered:
+                        yield Finding.warning(f"{path} is a stray: {name!r} is reserved for a mailbox's mail, and {here} is no mailbox")
+
+                elif path in registered or path in on_the_way:
+                    descend.append(name)
+
+                elif not PART.fullmatch(name):
+                    yield Finding.warning(f"{path} is a stray: {name!r} can't be part of an address")
+
+                elif (path / REGISTRATION).is_symlink():
+                    yield Finding.warning(f"{path / REGISTRATION} is a symbolic link, which no registration may be, so {path} is no mailbox")
+
+                else:
+                    yield Finding.warning(f"{path} is a stray: no mailbox is in it")
+
+            folders[:] = descend
+
+    def _identity(self) -> Iterator[Finding]:
+        if self.identity is None:
+            yield Finding.ok("no identity file is in use")
+            return
+
+        try:
+            identity = Identity.from_path(self.identity)
+            self.office.mailbox(identity.address).registration()
+
+        except (ConfigError, MailboxError) as error:
+            yield Finding.error(f"the identity file {self.identity} can't be used: {error}")
+            return
+
+        if identity.post_office is not None and identity.post_office != self.office.root:
+            yield Finding.warning(f"the identity file {self.identity} names the post office {identity.post_office}, not {self.office.root}")
+
+        yield Finding.ok(f"the identity file {self.identity}: {identity.address}")
 
 
-def examine_microbox(source: SettingsSource, root: Path) -> Iterator[Finding]:
-    """
-    `doctor --microbox`: the settings, then the mail of the one microspace in the directory.
-    """
-
-    yield from check_settings(source)
-    yield from check_microbox(root)
-
-
-def examine_tree(source: SettingsSource, root: Path) -> Iterator[Finding]:
-    """
-    `doctor --root`: the walk's settings, then every microbox `run --root` would find, with the addresses checked across them.
-    """
-
-    yield from check_settings(source)
-
-    if not root.is_dir():
-        yield Finding.error(f"{root} is not a directory")
-        return
-
+def _user_config() -> Finding:
     try:
-        settings = source.load()
-
-    except ConfigError:
-        settings = Settings.shipped()
-        yield Finding.warning(f"walking {root} with the shipped exclude patterns instead: {', '.join(settings.exclude)}")
-
-    walk = Walk.from_root(root, settings)
-
-    for path in walk.unreadable:
-        yield Finding.warning(unreadable_warning(path))
-
-    if not (roots := walk.found):
-        yield Finding.warning(f"no microspaces with mail in or under {root}: run `fx-macromail init --microbox DIR` to set one up")
-        return
-
-    yield Finding.ok(f"{root}: found {len(roots)} microspace{'' if len(roots) == 1 else 's'} with mail")
-    book = address_book(roots)
-
-    for found in roots:
-        yield from check_microbox(found, book)
-
-
-def check_settings(source: SettingsSource) -> Iterator[Finding]:
-    try:
-        settings = source.load()
+        log_settings()
 
     except ConfigError as error:
-        yield Finding.error(str(error))
-        return
+        return Finding.error(str(error))
 
-    yield Finding.ok(f"settings: {settings.describe()}")
+    return Finding.ok(f"{user_config_path()}: every setting is there")
 
 
-def check_microbox(root: Path, book: AddressBook | None = None) -> Iterator[Finding]:
+def _folders(mailbox: Mailbox) -> Iterator[Finding]:
+    for name in MAIL_FOLDERS:
+        folder = mailbox.folder / name
+
+        if not folder.is_dir():
+            yield Finding.error(f"{folder}/ is missing, so {mailbox.address} can't get or file mail")
+
+        elif not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+            yield Finding.error(f"{folder}/ can't be listed or written, so {mailbox.address} can't get, read or file mail")
+
+
+def _presence(mailbox: Mailbox) -> Iterator[Finding]:
     """
-    One microbox; with an address book (from a walk), also its address's uniqueness and its outbox's recipients.
+    One in another format is an error, since the mail commands refuse to start on it; one that can't be opened is left to them, so it is a warning.
     """
-
-    microbox = Microbox(root)
-
-    if not root.is_dir():
-        yield Finding.error(f"{root} is not a directory")
-        return
-
-    if not microbox.directory.exists():
-        yield Finding.error(missing_mail(microbox))
-        return
-
-    if not microbox.exists():
-        yield Finding.error(f"{microbox.directory} is not a directory")
-        return
-
-    yield from _check_writable(microbox.directory)
-    address = yield from _check_config(microbox, book)
-    yield from _check_folders(microbox)
-    yield from _check_gitignore(microbox)
-    yield from _check_parts(microbox)
-    yield from _check_outbox(microbox, address, book)
-    yield from _check_waiting(microbox)
-    yield from _check_lock(microbox)
-
-
-def _check_writable(directory: Path) -> Iterator[Finding]:
-    if not os.access(directory, os.W_OK | os.X_OK):
-        yield Finding.error(f"{directory} is not writable: the mover cannot use it")
-
-
-def _check_config(microbox: Microbox, book: AddressBook | None) -> Generator[Finding, None, Address | None]:
-    """
-    Yields the config's findings, and returns its address if it has a valid one.
-    """
-
-    path = microbox.config_path
 
     try:
-        settings = microbox.mail_settings
-        address  = microbox.config_from(settings).address
+        mailbox.presence_path.read_bytes()
 
-    except NoAddressError as error:
-        yield Finding.error(f"{path} is missing, so the microspace has no address: run `fx-macromail init --microbox {microbox.root}` to add one" if not path.exists() else str(error))
-        return None
+    except FileNotFoundError:
+        return
+
+    except OSError as error:
+        yield Finding.warning(f"{mailbox.presence_path} can't be read ({error}): {mailbox.address}'s presence isn't known")
+        return
+
+    try:
+        Presence.from_path(mailbox.presence_path)
 
     except ConfigError as error:
-        yield Finding.error(str(error))
-        return None
-
-    yield Finding.ok(f"{settings.source}: address {address}")
-    yield from _check_local_config(microbox)
-
-    if book is not None and (others := [str(other) for other in book[address] if other != microbox.root]):
-        yield Finding.error(f"the address {address} is also claimed by {', '.join(others)}: none of them can send or receive")
-
-    return address
+        yield Finding.error(f"{error}: the mail commands refuse to start for {mailbox.address} until it is set again")
 
 
-def _check_local_config(microbox: Microbox) -> Iterator[Finding]:
+def _messages(mailbox: Mailbox) -> Iterator[Finding]:
+    for name in MAIL_FOLDERS:
+        try:
+            with os.scandir(mailbox.folder / name) as entries:
+                paths = sorted(Path(entry.path) for entry in entries if is_message(entry))
+
+        except OSError:
+            continue
+
+        for path in paths:
+            try:
+                Envelope.from_bytes(path.read_bytes())
+
+            except FileNotFoundError:
+                continue  # filed away since the folder was listed
+
+            except (OSError, EnvelopeError) as error:
+                yield Finding.error(f"{path} can't be read: {error}")
+
+
+def _parts(folder: Path) -> Iterator[Finding]:
+    """
+    Dot-named part files are removed by the write that made them, so one still there is left from an interrupted write, or is a write in progress.
+    """
+
     try:
-        recipient = microbox.recipient
-
-    except ConfigError as error:
-        yield Finding.warning(f"{error}: the microspace has no recipient until it is fixed, e.g. with `fx-macromail recipient --set ID`")
-        return
-
-    if recipient:
-        yield Finding.ok(f"{microbox.local_config_path}: recipient {recipient}")
-
-
-def _check_folders(microbox: Microbox) -> Iterator[Finding]:
-    for folder in microbox.folders:
-        if not folder.exists():
-            yield Finding.warning(f"{folder}/ is missing: the mover or a mail command will create it")
-
-        elif not folder.is_dir():
-            yield Finding.error(f"{folder} is not a directory: the mover cannot use the mail")
-
-        else:
-            yield from _check_writable(folder)
-
-
-def _check_gitignore(microbox: Microbox) -> Iterator[Finding]:
-    path   = microbox.gitignore_path
-    wanted = patterns(gitignore_text())
-
-    match _text_or_error(path):
-        case FileNotFoundError():
-            yield Finding.warning(f"{path} is missing: it should ignore {_listing(wanted)}, so the mover's lock and part files are never committed")
-
-        case OSError() | UnicodeDecodeError() as error:
-            yield Finding.warning(f"cannot read {path}: {error}")
-
-        case str() as text if missing := [pattern for pattern in wanted if pattern not in text.splitlines()]:
-            yield Finding.warning(f"{path} should also ignore {_listing(missing)}, so the mover's lock and part files are never committed")
-
-    space = microbox.space_gitignore_path
-
-    match _text_or_error(space):
-        case str() as text if ignores_local_config(text):
-            pass
-
-        case OSError() | UnicodeDecodeError() as error if not isinstance(error, FileNotFoundError):
-            yield Finding.warning(f"cannot read {space}: {error}")
-
-        case _:
-            yield Finding.warning(f"{space} should ignore /{microbox.local_config_path.name}, so the recipient, local to this checkout, is never committed")
-
-
-def _text_or_error(path: Path) -> str | OSError | UnicodeDecodeError:
-    try:
-        return path.read_text(encoding="utf-8")
-
-    except (OSError, UnicodeDecodeError) as error:
-        return error
-
-
-def _check_parts(microbox: Microbox) -> Iterator[Finding]:
-    for part in microbox.stale_parts(time.time()):
-        yield Finding.warning(f"{part} is left from an interrupted write: the mover removes it when it starts")
-
-
-def _check_outbox(microbox: Microbox, address: Address | None, book: AddressBook | None) -> Iterator[Finding]:
-    try:
-        entries = sorted(microbox.outbox.iterdir())
+        with os.scandir(folder) as entries:
+            parts = sorted(entry.path for entry in entries if entry.name.startswith(".") and entry.name.endswith(PART_SUFFIX) and entry.is_file(follow_symlinks=False))
 
     except OSError:
         return
 
-    for entry in entries:
-        if not entry.name.startswith("."):
-            yield from _check_outgoing(entry, address, book)
-
-
-def _check_outgoing(path: Path, address: Address | None, book: AddressBook | None) -> Iterator[Finding]:
-    if not path.name.endswith(MESSAGE_SUFFIX) or path.is_symlink() or not path.is_file():
-        yield Finding.warning(f"{path} is not a message (a regular .md file), so the mover ignores it")
-        return
-
-    try:
-        envelope = Envelope.from_bytes(path.read_bytes())
-
-    except OSError as error:
-        yield Finding.warning(f"cannot read {path}: {error}")
-        return
-
-    except EnvelopeError as error:
-        yield Finding.warning(f"{path} will be held: bad envelope: {error}")
-        return
-
-    if address is None:
-        return
-
-    if envelope.sender != address:
-        yield Finding.warning(f"{path} will be held: from is {envelope.sender!r}, but this outbox belongs to {address!r}")
-
-    elif envelope.recipient == address and not envelope.to_conversation:
-        yield Finding.warning(f"{path} will be held: it is addressed to its own sender")
-
-    elif book is not None and not book.get(envelope.recipient):
-        yield Finding.warning(f"{path} will be held: no microspace found has the address {envelope.recipient!r}")
-
-
-def _check_waiting(microbox: Microbox) -> Iterator[Finding]:
-    for path in microbox.waiting(time.time()):
-        yield Finding.warning(f"{path} has waited in the outbox for over a minute, so it is not being delivered: it is held (a finding above says why), or no mover is running")
-
-
-def _check_lock(microbox: Microbox) -> Iterator[Finding]:
-    # Only an existing lock file is tried, so that doctor never creates one.
-    if not microbox.lock_path.exists():
-        yield Finding.ok(f"{microbox.directory}: no mover has run here yet")
-        return
-
-    try:
-        lock = MicroboxLock.acquire(microbox.lock_path)
-
-    except OSError as error:
-        yield Finding.warning(f"cannot check {microbox.lock_path}: {error}")
-        return
-
-    if lock is None:
-        yield Finding.ok(f"{microbox.directory}: a mover is running here")
-
-    else:
-        lock.release()
-        yield Finding.ok(f"{microbox.directory}: no mover is running here")
-
-
-def _listing(items: list[str]) -> str:
-    return " and ".join(filter(None, [", ".join(items[:-1]), items[-1]]))
+    for part in parts:
+        yield Finding.warning(f"{part} is left from an interrupted write, or a write is in progress; if it stays, it can be removed")

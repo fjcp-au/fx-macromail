@@ -1,0 +1,15 @@
+# One user's macromail settings, in config.toml under the XDG config folder's fx-macromail/ (~/.config/fx-macromail/config.toml),
+# copied into place by `macromail init`. They are the log's: there is one log folder per user, whatever post office a command uses.
+# Every setting is required unless its comment says otherwise: fx-macromail refuses to start without one, naming it.
+
+format  = "fx-macromail-user"
+version = 1
+
+# The least important level logged: trace, debug, info, warning, error or critical.
+log-level = "info"
+
+# How many days of log files are kept.
+log-keep-days = 30
+
+# Optional: log files from this date-time on are kept whatever their age, e.g. while a problem is looked into; delete the line when done.
+# log-keep-since = 2027-01-02T00:00:00+11:00

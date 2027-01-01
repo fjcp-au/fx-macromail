@@ -3,20 +3,25 @@ A message's envelope: the flat `key: value` front matter between its opening and
 """
 
 from dataclasses import dataclass
-from datetime    import UTC, datetime
+from enum        import StrEnum
 from typing      import Self
 
-from .config   import Address, ConversationID
-from .protocol import Count
+from .address import Address
 
 
-FENCE    = "---"
-REQUIRED = ("from", "to", "created")
-QUOTES   = "\"'"
-H1       = "# "
+type Count = int
 
-# The kinds of message a harness writes, not an agent (`send --auto`), each with what it tells the reader.
-AUTO_KINDS = {"beacon": "its sender is a stopped agent"}
+FENCE      = "---"
+REQUIRED   = ("from", "to", "created")
+QUOTES     = "\"'"
+H1         = "# "
+NO_SUBJECT = "(no subject)"
+
+
+class Priority(StrEnum):
+    CRITICAL = "critical"
+    URGENT   = "urgent"
+    NORMAL   = "normal"
 
 
 class EnvelopeError(Exception): ...  # pragma: no branch
@@ -24,22 +29,17 @@ class EnvelopeError(Exception): ...  # pragma: no branch
 
 @dataclass(frozen=True)
 class Envelope:
-    sender:        Address
-    recipient:     Address
-    created:       str
-    in_reply_to:       str            | None = None
-    thread_length:     Count                 = 1
-    subject:           str            | None = None
-    from_conversation: ConversationID | None = None
-    to_conversation:   ConversationID | None = None
-    cc:                tuple[Address, ...]   = ()
-    copy_of:           Address        | None = None
-    urgent:            bool                  = False
-    low:               bool                  = False
-    auto:              str            | None = None
-    from_agent:        str            | None = None
-    to_agent:          str            | None = None
-    kept:              bool                  = False
+    sender:          Address
+    recipient:       Address
+    created:         str
+    priority:        Priority            = Priority.NORMAL
+    no_reply_needed: bool                = False
+    kept:            bool                = False
+    cc:              tuple[Address, ...] = ()
+    copy_of:         Address | None      = None
+    in_reply_to:     str | None          = None
+    thread_length:   Count               = 1
+    subject:         str                 = NO_SUBJECT
 
     @classmethod
     def from_bytes(cls, data: bytes) -> Self:
@@ -60,55 +60,55 @@ class Envelope:
         if missing := [key for key in REQUIRED if not fields.get(key)]:
             raise EnvelopeError(f"missing {', '.join(missing)}")
 
-        urgent = fields.get("urgent", "").lower() == "true" and not fields.get("copy-of") and not fields.get("auto")
-        low    = (fields.get("low", "").lower() == "true" or bool(fields.get("copy-of"))) and not urgent
-
         return cls(
-            sender            = fields["from"],
-            recipient         = fields["to"],
-            created           = fields["created"],
-            in_reply_to       = fields.get("in-reply-to") or None,
-            thread_length     = _thread_length(fields.get("thread-length")),
-            subject           = _subject(lines[end + 1:]),
-            from_conversation = fields.get("from-conversation") or None,
-            to_conversation   = fields.get("to-conversation") or None,
-            cc                = tuple(address for part in fields.get("cc", "").split(",") if (address := part.strip())),
-            copy_of           = fields.get("copy-of") or None,
-            urgent            = urgent,
-            low               = low,
-            from_agent        = fields.get("from-agent") or None,
-            to_agent          = fields.get("to-agent") or None,
-            auto              = fields.get("auto") or None,
-            kept              = fields.get("kept", "").lower() == "true",
+            sender          = fields["from"],
+            recipient       = fields["to"],
+            created         = fields["created"],
+            priority        = _priority(fields.get("priority", "")),
+            no_reply_needed = _true(fields.get("no-reply-needed")),
+            kept            = _true(fields.get("kept")),
+            cc              = tuple(address for part in fields.get("cc", "").split(",") if (address := part.strip())),
+            copy_of         = fields.get("copy-of") or None,
+            in_reply_to     = fields.get("in-reply-to") or None,
+            thread_length   = _thread_length(fields.get("thread-length")),
+            subject         = _subject(lines[end + 1:]),
         )
 
 
-def moment_of(created: str) -> datetime | None:
+def split(text: str) -> tuple[list[str], list[str]]:
     """
-    An envelope's `created`, taken as UTC if it gives no offset; None if it isn't a date and time at all.
+    The envelope's lines, fences and all, and the lines after it; the envelope must be well formed.
     """
 
-    try:
-        moment = datetime.fromisoformat(created)
+    lines = text.splitlines(keepends=True)
+    end   = _closing_fence([line.rstrip("\r\n") for line in lines])
+    return lines[:end + 1], lines[end + 1:]
 
-    except ValueError:
-        return None
 
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+def _priority(value: str) -> Priority:
+    """
+    Only `critical` and `urgent` are special: anything else, or none, is normal.
+    """
+
+    match value.lower():
+        case Priority.CRITICAL: return Priority.CRITICAL
+        case Priority.URGENT:   return Priority.URGENT
+        case _:                 return Priority.NORMAL
+
+
+def _true(value: str | None) -> bool:
+    return (value or "").lower() == "true"
 
 
 def _closing_fence(lines: list[str]) -> int:
-
     if not lines or lines[0].rstrip() != FENCE:
         raise EnvelopeError(f"no front matter: the first line must be {FENCE}")
 
     try:
-        end = next(index for index, line in enumerate(lines[1:], start=1) if line.rstrip() == FENCE)
+        return next(index for index, line in enumerate(lines[1:], start=1) if line.rstrip() == FENCE)
 
     except StopIteration:
         raise EnvelopeError(f"the front matter has no closing {FENCE}") from None
-
-    return end
 
 
 def _thread_length(value: str | None) -> Count:
@@ -121,8 +121,8 @@ def _thread_length(value: str | None) -> Count:
     return int(value)
 
 
-def _subject(body: list[str]) -> str | None:
-    return next((line.removeprefix(H1).strip() for line in body if line.startswith(H1) and line.removeprefix(H1).strip()), None)
+def _subject(body: list[str]) -> str:
+    return next((line.removeprefix(H1).strip() for line in body if line.startswith(H1) and line.removeprefix(H1).strip()), NO_SUBJECT)
 
 
 def _fields(lines: list[str]) -> dict[str, str]:

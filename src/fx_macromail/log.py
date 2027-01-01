@@ -1,5 +1,5 @@
 """
-The suite's plain log, as the mover writes it: the line, the levels, the files and the writer shared by every program, as a `logging` handler and formatter.
+macromail's plain log: the line, the levels, the files and the writer, as a `logging` handler and formatter.
 """
 
 import fcntl
@@ -18,18 +18,16 @@ PROGRAM         = "fx-macromail"
 PACKAGE         = "fx_macromail"
 TRACE           = 5
 LEVELS          = {"trace": TRACE, "debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR, "critical": logging.CRITICAL}
-DEFAULT_LEVEL   = "info"
 MAX_LINE_BYTES  = 64 * 1024
 KEPT_BYTES      = 65496
 MAX_FILE_BYTES  = 10 * 1024 * 1024
-KEEP            = timedelta(days=30)
 CURRENT         = "current.log"
-KEEP_SINCE      = "KEEP-SINCE"
 LOCK            = ".rotate.lock"
 CURRENT_PART    = ".current.log.part"
 FILE_NAME       = re.compile(r"(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(\d{2})([+-])(\d{2})(\d{2})\.log")
 
 type Identity = tuple[int, int]
+type Days     = int
 
 
 def parse_level(name: str) -> int:
@@ -94,17 +92,13 @@ def must_rotate(name: str, size: int, now: datetime) -> bool:
     return size >= MAX_FILE_BYTES or now >= _next_midnight(start)
 
 
-def expired(names: list[str], now: datetime, keep_since: str | None = None) -> list[str]:
+def expired(names: list[str], now: datetime, *, keep_days: Days, keep_since: datetime | None) -> list[str]:
     """
-    The log files that began more than thirty days ago and whose day ended at or before `keep_since`, the text of the KEEP-SINCE file; other names are never listed.
+    The log files that began more than `keep_days` ago and whose day ended at or before `keep_since`, when there is one; other names are never listed.
     """
 
-    keep = _keep_time(keep_since)
-    return [name for name in names if (start := parse_file_name(name)) is not None and start < now - KEEP and (keep is None or _next_midnight(start) <= keep)]
-
-
-def _keep_time(text: str | None) -> datetime | None:
-    return None if text is None else parse_file_name(text.strip() + ".log")
+    oldest = now - timedelta(days=keep_days)
+    return [name for name in names if (start := parse_file_name(name)) is not None and start < oldest and (keep_since is None or _next_midnight(start) <= keep_since)]
 
 
 def _next_midnight(start: datetime) -> datetime:
@@ -114,12 +108,13 @@ def _next_midnight(start: datetime) -> datetime:
 def logs_folder() -> Path:
     state = os.environ.get("XDG_STATE_HOME")
     base  = Path(state) if state else Path.home() / ".local" / "state"
-    return base / "fx-agents" / "logs" / PROGRAM
+    return base / PROGRAM / "logs"
 
 
-def init(level: int, *, folder: Path | None = None, agent: str | None = None, stream: TextIO | None = None, echo: bool = True) -> None:
+def init(level: int, keep_days: Days, *, keep_since: datetime | None, echo: bool, folder: Path | None = None, agent: str | None = None, stream: TextIO | None = None) -> None:
     """
-    Sends the package's log to its file and, unless `echo` is false, to stderr, each line the same; any handlers a former call set are replaced.
+    Sends the package's log to its file and, when `echo` is true, to stderr, each line the same; any handlers a former call set are replaced.
+    `keep_since` and `echo` have no default, so each caller chooses.
     """
 
     logger = logging.getLogger(PACKAGE)
@@ -131,7 +126,7 @@ def init(level: int, *, folder: Path | None = None, agent: str | None = None, st
         handler.close()
 
     formatter = Formatter(agent)
-    file      = Handler(Writer(folder or logs_folder()))
+    file      = Handler(Writer(folder or logs_folder(), keep_days, keep_since))
     handlers: list[logging.Handler] = [file, _Stderr(stream or sys.stderr)] if echo else [file]
 
     for new in handlers:
@@ -177,12 +172,14 @@ class _Stderr(logging.StreamHandler[TextIO]):
 
 class Writer:
     """
-    One writer of a folder's files, shared with every other writer of it: see docs/logging.md in fx-microprotocol.
+    One writer of a folder's files, shared with every other writer of it: see the technical design's logging section.
     Nothing is made until the first line.
     """
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, keep_days: Days, keep_since: datetime | None) -> None:
         self.folder                  = folder
+        self.keep_days               = keep_days
+        self.keep_since              = keep_since
         self._fd:   int      | None = None
         self._name: str      | None = None
         self._id:   Identity | None = None
@@ -263,15 +260,8 @@ class Writer:
         part.symlink_to(name)
         part.replace(self.folder / CURRENT)
 
-    def _keep_since(self) -> str | None:
-        try:
-            return (self.folder.parent / KEEP_SINCE).read_text(encoding="utf-8")
-
-        except (OSError, UnicodeDecodeError):
-            return None
-
     def _sweep(self, now: datetime) -> None:
-        for name in expired([path.name for path in self.folder.iterdir()], now, self._keep_since()):
+        for name in expired([path.name for path in self.folder.iterdir()], now, keep_days=self.keep_days, keep_since=self.keep_since):
             with suppress(OSError):
                 (self.folder / name).unlink()
 

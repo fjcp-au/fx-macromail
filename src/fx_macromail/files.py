@@ -1,5 +1,5 @@
 """
-File primitives shared by the mover and the mail commands: what counts as a message, and writing a file whole, as a new file or over an old one.
+File primitives shared by the commands: what counts as a message, and writing a file whole, as a new file or over an old one.
 """
 
 import os

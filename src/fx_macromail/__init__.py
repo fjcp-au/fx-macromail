@@ -1,5 +1,5 @@
 """
-fx-macromail: the mover that delivers macromail between the microboxes under a directory.
+fx-macromail: mail between agents, through one post office on the machine.
 """
 
 import logging

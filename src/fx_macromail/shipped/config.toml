@@ -1,9 +1,17 @@
-# fx-macromail's defaults, used where no macrospace config sets them: in $(user-config)/macrospace.toml, $(macrospace-config)/config.toml or their .local twins.
+# The settings of a macromail post office, copied into place by `macromail init`.
+# Every setting is required: fx-macromail refuses to start without one, naming it.
 
-# Directories whose names match any of these patterns (fnmatch, case-sensitive) are not walked when finding microspaces.
-exclude = [
-    ".*",
-    "__*",
-    "node_modules",
-    "target",
-]
+format  = "fx-macromail-postoffice"
+version = 1
+
+# The most messages a thread may hold: a reply that would make it longer is refused.
+thread-limit = 30
+
+# How often `macromail watch` looks for new mail, in seconds.
+watch-interval = 1
+
+# How long `macromail watch` lets its command run for one message before stopping it, in seconds.
+watch-timeout = 30
+
+# How long a one-shot command run with stdin not a terminal may take before it gives up, writing deadline.log, in seconds.
+deadline = 20

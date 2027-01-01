@@ -2,78 +2,82 @@
 
 <img src="docs/images/logo.svg" alt="microagent logo" width="128">
 
-The mover for macromail: a small background process, started by fx-macroscope (macs), that finds the microspaces with mail under a directory, watches their outboxes, and delivers each message to its recipient's inbox. Agents can't do this themselves, because each MICA's sandbox only lets it write inside its own microspace.
+Mail between agents on one computer, through a shared post office.
+
+- **Any agent can write to any other** that has registered an address, in markdown messages
+- **It is a standalone utility:** it knows nothing of the harness that runs the agents
+- **Protection is the caller's sandbox:** macromail has no passwords
+- **An identity file** says who you are
+- **Waking an agent** when mail arrives is left to whatever `macromail watch` runs
 
 
 ## How it works
 
-```
-miha/.microspace/mail/outbox/20261031094458-miha-macs.md
-        │  copied into
-        ▼
-macs/.microspace/mail/inbox/20261031094458-miha-macs.md
-        │  then the sender's copy moves to
-        ▼
-miha/.microspace/mail/archive/20261031094458-miha-macs.md
-```
+```text
+~/.local/share/fx-macromail/postoffice/
+├── config.toml                  # the post office's settings, every one required
+└── mailboxes/
+    └── fx-agents/arch/tech-lead/
+        ├── mailbox.toml         # its registration
+        ├── presence.toml        # its owner's state, when known
+        ├── inbox/               # mail delivered to it
+        ├── sent/                # mail it sent
+        └── archive/             # mail it received and filed
 
-- **A microspace takes part when it has mail** (its *microbox*): a `[mail]` section in its config, `.microspace/config.toml`, with its address (`address = "miha"`), and the folder `.microspace/mail/`, holding `inbox/`, `outbox/` and `archive/`. Optionally, a `[mail]` section in its untracked `.microspace/config.local.toml` names the conversation new mail goes to (`recipient = "<conversation id>"`), and whether the human nominated it (`nominated = true`) or it was followed. Both files are version 2 microspace configs (`format = "fx-microspace-config"`, `version = 2`), shared with the harness; fx-macromail writes only their `[mail]` sections. The address is read over the whole microspace-kind config chain, so it can also come from the macrospace's or the user's `microspace.toml` and `microspace.local.toml`; the recipient is the microspace's own, in `config.local.toml` alone (see the functional design, "Shared config files").
-- The mover finds the microspaces with mail by walking down from one directory, stopping at each one it finds and skipping excluded names. The patterns (`exclude`) come from the macrospace config, layered broadest first: `~/.config/fx-agents/macrospace.toml`, its `macrospace.local.toml`, then the macrospace's own `.macrospace/config.toml` and its `config.local.toml`; the narrowest file that sets `exclude` wins, over the defaults built in (`.*`, `__*`, `node_modules`, `target`). Each file that exists must be a version 2 macrospace config (`format = "fx-macrospace-config"`, `version = 2`).
-- **Mail goes to a conversation:** `send` records the sending conversation (`$FX_AGENTS_MICROAGENT_ID`, from the harness) as `from-conversation`, and `reply` sends the answer back to it as `to-conversation`. Each `delivered` event tells macs those, the recipient microspace, its `recipient` conversation and whether that was `nominated` or followed, so macs can post to the right conversation; each `microboxes` entry carries `recipient` and `nominated` too.
-- **Mail to a named conversation:** `send --address CODE/NAME` posts to one conversation of microspace CODE (NAME: its slug, six-digit time, an id or stamp prefix, or its id; the address splits at the first `/`, so NAME may hold `/` and start with `.`, as a file agent's path does), stored as the conversation's stamp in `to-conversation`; `check`, `read` and `addresses` show it by its slug (else the stamp's last six digits, else the stamp). When no live conversation has NAME, the microspace's `[mail.aliases]` table is tried once (`lead-arch = "tech-lead"`), and the hit is logged. A conversation may mail another of its own microspace; a message to its own address with no conversation is still refused. `addresses` lists each microspace's conversations as indented `CODE/NAME` lines. See [the functional design](docs/functional-design.md).
-- **Agents are named in the headers:** `send` and `reply` also write `from-agent` (the sender, as `CODE/NAME`) and `to-agent` (the agent routing resolved: mail to `arch` says `arch/comms`), and `read` shows them. A header is left out when it can't be told, and old mail without them reads as before. Delivery still goes by stamp.
-- **A conversation is named by its stamp:** the `YYYY-MM-DD-HHMMSS+ZZZZ` its directory name starts with is its identity for mail, and the slug after it is a label that can change at any time. macromail stores the stamp as `recipient`, writes `from-conversation` and `to-conversation` as stamps, and reports stamps in every event, so a rename (by any tool, or a plain `mv`) changes nothing. Any id a command is given, a bare stamp or a current or stale full name, is resolved by its stamp to the live conversation, and so is a directory name such as `engineer.agent`; the stored `recipient` must be the stamp itself.
-- A message is a markdown file with a flat envelope:
-
-```markdown
----
-from:    miha
-to:      macs
-created: 2026-10-30 22:44:58+00:00
----
-
-Message text...
+~/.config/fx-macromail/
+└── config.toml                  # your log settings: level, days kept, optional keep-since
 ```
 
-- Messages that can't be delivered yet (unknown address, bad envelope, name collision, ...) stay in the outbox and are retried every scan.
-- The mover reports what it does to macs as JSONL on stdout, and takes `restart` (do everything startup does again: re-read the settings, walk, re-read configs, report) and `collect-deliver` (collect from the outboxes and deliver now) requests on stdin.
+- **`send` delivers straight away:** it writes the message whole into the recipient's inbox, each copy's inbox, and the sender's `sent/`
+- **There is no mover:** nothing runs in the background to deliver mail
+- **A message** is a `.md` file with a flat envelope (`from`, `to`, `created`, and optional keys), named by its id, e.g. `20270102T001846Z-a3f9.md`
+- **The identity file** (`.macromail`, found walking up from the current folder) names your address and, optionally, the post office
 
 
 ## Usage
 
-| Command                                                                                                                                        | Effect                                                                                                                                                                                                                                                                                                                                                                      |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fx-macromail init --microbox DIR [--address CODE]`                                                                                            | set up the mail of the microspace in DIR: `.microspace/mail/` and its folders, and the address in a `[mail]` section of `.microspace/config.toml`, created if there is none (the address defaults to the directory's name, slugified; one another microspace in the macrospace already has is refused)                                                                      |
-| `fx-macromail run --root DIR [--interval SECONDS] [--log-level LEVEL]`                                                                         | run the mover over the microspace with mail in DIR, or else every one under it, speaking the protocol on stdin/stdout; it logs to stderr and to `logs/fx-macromail/` in the user's state folder (default level `info`)                                                                                                                                                      |
-| `fx-macromail run --root DIR [--interval SECONDS] --once`                                                                                      | one delivery pass, then exit                                                                                                                                                                                                                                                                                                                                                |
-| `fx-macromail doctor [--microbox DIR \| --root DIR]`                                                                                           | check the walk's settings, from the macrospace config of DIR (or the current directory), and with `--microbox` or `--root` the mail of the microspace in DIR or every one under it; changes nothing; exit 1 on any error                                                                                                                                                    |
-| `fx-macromail heal [--microbox DIR \| --root DIR]`                                                                                             | reserved for fixing what `doctor` finds, in the same places; does nothing yet                                                                                                                                                                                                                                                                                               |
-| `fx-macromail send [--microbox DIR] --address CODE[/CONVERSATION] [--cc CODE[/CONVERSATION]]... [--urgent \| --low] [--input FILE]`            | post a message to CODE, copied to each `--cc` CODE and to the macrospace's `coordinator` (setting) unless it is sender or recipient: its content from stdin, or FILE (`-` for stdin); `--auto KIND` says a harness wrote it, not an agent (`beacon`; never urgent); `--low` marks it low (every copy is low); prints the new message's id                                   |
-| `fx-macromail reply [--microbox DIR] --message ID [--address CODE] [--cc CODE[/CONVERSATION]]... [--urgent \| --low] [--input FILE [--force]]` | post a reply to message ID, from the inbox or the archive, to its sender (or its recipient, if this microspace sent it; `--address` overrides), copied as `send` does, one further along its thread, which stops at 10 messages: its content from stdin, or FILE (`-` for stdin); `--low` as for `send`; prints the new message's id                                        |
-| `fx-macromail check [--microbox DIR] [--all] [--output FILE]`                                                                                  | list the ids of the inbox's messages, oldest first, one a line (one line saying so if it is empty), to stdout or FILE (`-` for stdout); with `$FX_AGENTS_MICROAGENT_ID` set, only that conversation's, unless `--all`; copies and harness messages (`auto`) follow under `no reply needed:`                                                                                 |
-| `fx-macromail read [--microbox DIR] (--message ID... \| --new [--all]) [--output FILE]`                                                        | print a message from the inbox, or else the archive, front matter and all, to stdout or FILE (`-` for stdout); several `--message`s print in turn, each under a divider; says on stderr if it is a copy; with `--new` (`-n`), instead every message `check` would list, oldest first, each under a `===== ID =====` divider (`no new mail` if none; `--all` as for `check`) |
-| `fx-macromail keep [--microbox DIR] --message ID...`                                                                                           | mark an inbox message kept (`check` notes it on stderr, `read --new` marks its divider `[kept]`; the mover reports it); archive it when done                                                                                                                                                                                                                                |
-| `fx-macromail archive [--microbox DIR] [--force] --message ID...`                                                                              | move each message from the inbox to the archive; when the harness names this agent (`$FX_AGENTS_MICROAGENT_ID`, else the old `$MICA_AGENT`, else `$MICA_CONVERSATION`), refused if it is for another live conversation, unless `--force`; when it names none, a warning only                                                                                                |
-| `fx-macromail addresses [--microbox DIR \| --root DIR] [--output FILE]`                                                                        | list the addresses there are to send to, one a line with its directory (under each, its conversations, with a `*` on the receiver and its unread count): every microspace with mail in DIR's macrospace, at any depth under the nearest directory at or above DIR that holds a `.macrospace/` (DIR defaults to the current directory), or with `--root` in or under DIR     |
-| `fx-macromail traffic [--microbox DIR \| --root DIR] [--since WHEN] [--all] [--json \| --dot \| --svg] [--output FILE]`                        | show the macrospace's mail traffic, read only: messages per pair (since WHEN, default all), the threads waiting on someone with how long, and warnings; `--json` for macs, `--dot` a Graphviz graph, `--svg` drawn with `dot` if installed                                                                                                                                  |
-| `fx-macromail recipient [--microbox DIR] [--set ID \| --follow ID \| --release ID \| --clear]`                                                 | print the conversation new mail to the microspace goes to (nothing if none is set), and whether it was nominated or followed; with `--set`, nominate conversation ID; with `--follow`, make ID the recipient unless a live one is nominated; with `--release`, drop ID's nomination; with `--clear`, none                                                                   |
-| `fx-macromail --help`, `-h`                                                                                                                    | print the usage; also after any command, e.g. `fx-macromail run --help`                                                                                                                                                                                                                                                                                                     |
-| `fx-macromail --version`, `-V`                                                                                                                 | print the version                                                                                                                                                                                                                                                                                                                                                           |
-| `fx-macromail --skill`                                                                                                                         | print the skill that teaches an AI agent to use its mail with these commands                                                                                                                                                                                                                                                                                                |
+| Command                                                       | Effect                                                                     |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `macromail init`                                              | make the post office, or add the settings a new version needs              |
+| `macromail register NAME`                                     | register an address and write the identity file naming it                  |
+| `macromail whoami`                                            | print your address, your identity file, and the post office in use         |
+| `macromail addresses [--match PATTERN]`                       | list every registered address with its owner's presence                    |
+| `macromail alias ALIAS`                                       | register another name for your own address                                 |
+| `macromail send --to ADDRESS`                                 | send the message on stdin (or `--input FILE`) and print its id             |
+| `macromail reply --message ID`                                | reply to a message, one further along its thread, and print the reply's id |
+| `macromail check`                                             | list the ids in your inbox, oldest first; those that need no reply last    |
+| `macromail read (--message ID... \| --new)`                   | print messages, envelope and all                                           |
+| `macromail keep --message ID...`                              | mark inbox messages kept                                                   |
+| `macromail archive --message ID...`                           | move messages from your inbox to your archive                              |
+| `macromail presence (set ADDRESS STATE --until WHEN \| show)` | write or show an address's presence                                        |
+| `macromail watch --run COMMAND`                               | run COMMAND once for each message that arrives in any inbox, until stopped |
+| `macromail traffic`                                           | show who wrote to whom and which threads wait on someone, read only        |
+| `macromail doctor`                                            | check the post office and the identity file in use, changing nothing       |
+| `macromail --check-data`                                      | list the files this version can't read, as JSON lines                      |
+| `macromail --skill`                                           | print the AI skill for using the tool                                      |
 
-- The command is also installed as `macromail` and `mama`.
-- Short and long forms (the examples use the long ones, which read more clearly, to people and AI agents alike): `-b` / `--microbox`, `-r` / `--root`, `-a` / `--address`, `-n` / `--interval`, `-i` / `--input`, `-o` / `--output`, `-m` / `--message`, `-s` / `--set`, `-c` / `--clear`.
-- `--microbox` names the microspace (a directory with a `.microspace/`) whose mail to use; `--root` names the root to look in and under (its short form is `-r`, as in recursive). Use `.` for the current directory. `run` requires `--root`; `doctor` and `heal` take either, not both, and alone they only look at the settings; `init` without `--microbox` sets up nothing, and prints a hint. macs passes its macrospace's directory as `run --root`.
-- **`init` needs a microspace:** a directory with a `.microspace/`, whose `config.toml`, if there is one, is a version 2 microspace config without a `[mail]` section yet. It adds the section, leaving the rest of the file as it was.
-- **To tell whether a microspace has mail:** `.microspace/mail/` is a directory. The mail commands need it; the walk also counts a microspace with a `[mail]` section and no folder, so `doctor` can say what is wrong.
-- `run` refuses to start if a macrospace config file it reads can't be used: unreadable, not TOML, not version 2, or with an `exclude` that isn't a list of strings. With no files at all, the defaults built in apply. Edit the narrowest file to change the exclude patterns.
-- `run` stops cleanly when stdin closes, or on SIGTERM or Ctrl-C.
-- **Only the current format is read, never migrated:** `fx-macromail --check-data` prints a JSON line `{"path": ..., "reason": ...}` for each config, local config (a `recipient` that is not a stamp) or message it can't read, across the macrospace at or above the current directory, and exits 0 when there is none, 1 when it listed any, 2 when the check itself failed. Every other command runs the same check on what it reads first, and refuses to start on a finding (the installer, `fx-agents-install`, archives such files when it installs a version; fx-microscope's safe mode helps with the rest).
-- **Conversations come from the harness:** `send`, `check`, `recipient` and `addresses` ask `fx-microharness --list-convos --json`, and fail when it can't answer; they don't read `.microspace/convos/`.
-- **A deadline on every mail command run from a harness:** `send`, `reply`, `check`, `read`, `archive`, `keep` and `recipient` give up after 20 seconds when stdin is not a terminal. They write a header and every thread's stack to `mail-deadline.log` in the log folder (`logs/fx-macromail/`), then exit 1, so a hang leaves evidence even though the harness drops stderr.
-- **The skill:** the full agent skill for the mail commands ships with the code, so it always matches the installed version; `fx-macromail --skill` prints it. Agents get it through a micro skill installed globally, `fx-macromail-micro-skill` in fx-microskills, which only says to run `fx-macromail --skill`, so it rarely needs changing.
-- `send`, `reply`, `check`, `read`, `archive` and `addresses` are a microagent's API to its own mail: `--microbox` defaults to the current directory, `--address` names the recipient, and `--message` takes a message id with or without its `.md` (for `reply`, the message it answers, whose envelope gives the recipient). `send` and `reply` add the envelope (`from`, `to`, `created`, `from-conversation` when `$FX_AGENTS_MICROAGENT_ID` is set, and on a reply `in-reply-to`, `thread-length` and `to-conversation`) and write the message to the outbox whole, for the mover to deliver. `addresses` finds the macrospace's root itself, since an agent doesn't know it: the nearest directory at or above the microspace's that holds a `.macrospace/` (or, if there is none, the microspace's parent, with a note on stderr); `--root DIR` names it instead.
-- `recipient` shows the microspace's recipient conversation, the one fx-macroscope posts new mail to, as `STAMP (nominated, live as NAME)` or `STAMP (followed, live as NAME)`. A nomination sticks; otherwise the recipient follows the human: `--set ID` nominates (the human's choice), storing the conversation's stamp however ID names it (an ID naming no live conversation, or several, is refused); `--follow ID` moves the recipient unless a live conversation is nominated (every automatic move, by fx-macroscope or fx-macroharness); `--release ID` drops ID's nomination, leaving it the recipient until the next follow (a Stop of its session); `--clear` drops both. A nomination whose conversation is archived or gone no longer counts, and a follow or release that changes nothing says so on stderr and exits 0. It lives in the `[mail]` section of `.microspace/config.local.toml`, which `.microspace/.gitignore` keeps out of git (fx-macromail adds `/config.local.toml` to it if it is missing), since conversations exist only in one checkout; the rest of that file, the harness's, is left as it was. The mover follows it each scan, so a change needs no restart.
+- **The command** is also installed as `fx-macromail` and `mama`
+- **Every command** takes `--post-office DIR`, `--identity FILE` and `--log-level LEVEL`, and `--help`
+- **The log** is `$XDG_STATE_HOME/fx-macromail/logs/current.log` (else under `~/.local/state/`), not under `fx-agents/` with the suite's other logs
+- **Its settings** are in your own `config.toml` under `$XDG_CONFIG_HOME/fx-macromail/` (else `~/.config/`), which `macromail init` makes
+- **The full behaviour** of each, with every option, is in the [functional design](docs/functional-design.md)
+
+
+## Install
+
+```sh
+brew install fjcp-au/tap/fx-macromail
+```
+
+- **The repo is private,** so Homebrew needs `HOMEBREW_GITHUB_API_TOKEN` set; the tap's README says how
+- **The formula** is in the private tap `fjcp-au/homebrew-tap`, and runs on Homebrew's `python@3.14`
+- **Then** run `macromail init` once, to make the post office and your `config.toml`
+
+
+## The AI skill
+
+- **Install the microskill,** [docs/fx-macromail-microskill/SKILL.md](docs/fx-macromail-microskill/SKILL.md), into an agent's skills
+- **It tells the agent to run `macromail --skill`,** which prints the macroskill (the full skill) matching the installed version
 
 
 ## Development
@@ -81,7 +85,7 @@ Message text...
 ```sh
 uv run poe check     # ruff + strict mypy
 uv run poe test      # pytest, 100% line and branch coverage
-uv run poe install   # install a development build of the CLI with uv tool (releases are installed with install-release)
+uv run poe install   # install the working tree with uv tool, to try it (uninstall it after, or it may shadow the Homebrew one)
 ```
 
 - **CI:** `.github/workflows/ci.yml` runs ruff, mypy and pytest on a macOS runner, started by hand from the Actions tab (beside `uv run poe test`)
@@ -89,16 +93,16 @@ uv run poe install   # install a development build of the CLI with uv tool (rele
 
 ## Releasing
 
-- **Ship it:** test, commit, tag (`vX.Y.Z`), push (tags included), publish (`publish-release`), install (`install-release`), in that order
-- **Publish:** `uv run poe release-assets X.Y.Z` builds the release asset from the tag's tree, not the working tree: `tmp/release/X.Y.Z/fx_macromail-X.Y.Z-py3-none-any.whl`, alone in its directory. It then installs the wheel into a clean, throwaway `uv tool` environment and checks it reports `X.Y.Z`. Then the `publish-release` tool (version `X.Y.Z`, assets `tmp/release/X.Y.Z`) adds `SHA256SUMS` and attaches both to the GitHub release for the pushed tag
-- **Install:** the `install-release` tool (version `X.Y.Z`), right after publishing: it waits for `vX.Y.Z` to be the latest release, then installs the published wheel with `fx-agents-install`, so what's installed is exactly what's published. `uv run poe install` is for development builds only, never for a release
-- **Without the source:** another Mac installs the published wheel with `uv tool install --force fx_macromail-X.Y.Z-py3-none-any.whl` (fx-microskills' `fx-agents-install` does this); see fx-agents-arch's `docs/binary-distribution-design.md`
+- **Ship it:** test, commit, tag (`vX.Y.Z`), push (tags included), publish, update the tap, install, in that order
+- **Publish:** `uv run poe release-assets X.Y.Z` builds the release asset from the tag's tree, not the working tree: `tmp/release/X.Y.Z/fx_macromail-X.Y.Z-py3-none-any.whl`, alone in its directory
+  - it then installs the wheel into a clean, throwaway `uv tool` environment and checks it reports `X.Y.Z`
+  - then the `publish-release` tool (version `X.Y.Z`, assets `tmp/release/X.Y.Z`) adds `SHA256SUMS` and attaches both to the GitHub release for the pushed tag
+- **Update the tap:** `Formula/fx-macromail.rb` in `fjcp-au/homebrew-tap` gets the new version and the wheel's SHA-256, committed and pushed (`publish-release` does this when it finds the tap)
+- **Install:** `brew update`, then `brew upgrade fjcp-au/tap/fx-macromail`, so what's installed is exactly what's published
 
 
 ## Docs
 
-- [Functional design](docs/functional-design.md)
-- [Technical design](docs/technical-design.md)
-- [Protocol fixtures](docs/protocol-fixtures.jsonl), for macs to pin
-- [Example messages](examples/): a request and its reply
-- **Product backlog:** kept for the whole suite in fx-agents-arch's [`docs/product-backlog/`](../fx-agents-arch/docs/product-backlog/); to add an item or change one, send `arch` a macromail with a title and a description, and arch files it
+- [Functional design](docs/functional-design.md): what it does
+- [Technical design](docs/technical-design.md): how it does it
+- **Product backlog:** [`docs/product-backlog/`](docs/product-backlog/), kept with macrolog

@@ -1,8 +1,8 @@
 [project]
 name            = 'fx-macromail'
 dynamic         = ['version']
-description     = "The mover for macromail: delivers messages between the microspaces of a macrospace"
-requires-python = '==3.14.3'
+description     = "Mail between agents on one computer, through a shared post office"
+requires-python = '>=3.14,<3.15'
 
 dependencies = []
 
@@ -76,12 +76,12 @@ check="tmp/release-check/${version}"
 git rev-parse --verify --quiet "v${version}^{tag}" > /dev/null || { echo "no tag v${version}" >&2; exit 1; }
 rm -rf "$source" "$assets" "$check"
 mkdir -p "$source" "$assets"
-git archive "v${version}" | tar -x -C "$source"
+git archive "v${version}" -- src pyproject.toml LICENSE | tar -x -C "$source"
 SETUPTOOLS_SCM_PRETEND_VERSION="${version}" uv build --quiet --wheel --project "$source" --out-dir "$assets"
 rm -f "$assets/.gitignore"
 [[ "$(ls -A "$assets")" == "$wheel" ]] || { echo "expected only $wheel in $assets, found: $(ls -A "$assets")" >&2; exit 1; }
 UV_TOOL_DIR="$check/tools" UV_TOOL_BIN_DIR="$check/bin" uv tool install --quiet "$assets/$wheel"
-[[ "$("$check/bin/fx-macromail" --version)" == "fx-macromail ${version}" ]] || { echo "the installed wheel does not report ${version}" >&2; exit 1; }
+[[ "$("$check/bin/fx-macromail" --version)" == "macromail ${version}" ]] || { echo "the installed wheel does not report ${version}" >&2; exit 1; }
 rm -rf "$source" "$check"
 echo "$assets/$wheel"
 """

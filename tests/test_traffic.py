@@ -1,225 +1,258 @@
-import json
-import os
-import stat
+"""
+Traffic: who wrote to whom, the threads and their states, the warnings, and the text, JSON and Graphviz reports.
+"""
 
-from datetime import UTC, datetime, timedelta, timezone
-from pathlib  import Path
+import json
+
+from dataclasses import replace
+from datetime    import UTC, datetime, timedelta
+from pathlib     import Path
 
 import pytest
 
-from conftest import Space, Spaces
+from fx_macromail.mail       import Mail
+from fx_macromail.mailbox    import alias
+from fx_macromail.postoffice import PostOffice
+from fx_macromail.traffic    import State, Traffic, TrafficError, duration, to_svg
 
-from fx_macromail.settings import Settings
-from fx_macromail.traffic  import State, Traffic, TrafficError, duration, to_svg
-
-
-NOW  = datetime(2026, 11, 9, 12, 0, 0, tzinfo=UTC)
-ZONE = timezone(timedelta(hours=11))
+from test_mail import HELLO, mail_of
 
 
-def put(space: Space, folder: str, id: str, sender: str, to: str, created: str, *, reply: str | None = None, length: int | None = None, subject: str | None = "Subject") -> None:
-    lines = [f"from: {sender}", f"to: {to}", f"created: {created}"]
-    lines += [f"in-reply-to: {reply}"] if reply else []
-    lines += [f"thread-length: {length}"] if length else []
-    body  = f"# {subject}\n" if subject else "No heading.\n"
-    (space.root / ".microspace" / "mail" / folder / id).write_text("---\n" + "\n".join(lines) + "\n---\n\n" + body, encoding="utf-8")
-
-
-def delivered(sender: Space, recipient: Space, folder: str, id: str, frm: str, to: str, created: str, **options: object) -> None:
-    put(sender, "archive", id, frm, to, created, **options)  # type: ignore[arg-type]
-    put(recipient, folder, id, frm, to, created, **options)  # type: ignore[arg-type]
+NOW = datetime(2026, 11, 9, 12, 0, 0, tzinfo=UTC)
 
 
 @pytest.fixture
-def boxes(spaces: Spaces) -> tuple[Space, Space, Space]:
-    return spaces.new("arch", "arch"), spaces.new("mama", "mama"), spaces.new("macs", "macs")
+def arch(office: PostOffice, tmp_path: Path) -> Mail:
+    return mail_of(office, tmp_path, "fx/arch")
 
 
-def traffic(spaces: Spaces, since: datetime | None = None) -> Traffic:
-    return Traffic.from_root(spaces.directory, Settings.shipped(), now=NOW, since=since, zone=ZONE)
+@pytest.fixture
+def mama(office: PostOffice, tmp_path: Path) -> Mail:
+    return mail_of(office, tmp_path, "fx/mama")
 
 
-def by_newest(found: Traffic) -> dict[str, State]:
-    return {thread.newest.id: thread.state for thread in found.threads()}
+@pytest.fixture
+def macs(office: PostOffice, tmp_path: Path) -> Mail:
+    return mail_of(office, tmp_path, "fx/macs")
 
 
-def test_a_two_way_thread_answered_and_archived_is_settled(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, _ = boxes
-    delivered(arch, mama, "archive", "20261108010000-arch-mama.md", "arch", "mama", "2026-11-08 01:00:00+00:00")
-    delivered(mama, arch, "archive", "20261108020000-mama-arch.md", "mama", "arch", "2026-11-08 02:00:00+00:00", reply="20261108010000-arch-mama.md", length=2)
-
-    found = traffic(spaces)
-    [thread] = found.threads()
-
-    assert (thread.root, thread.newest.id, thread.state) == ("20261108010000-arch-mama.md", "20261108020000-mama-arch.md", State.ARCHIVED)
-    assert found.pairs() == {("arch", "mama"): 1, ("mama", "arch"): 1}
-    assert "Waiting, oldest first:\n  none\n  (1 more whose newest message" in found.to_text()
-    assert "mama waiting on arch" in found.to_text(everything=True)
+def put(mail: Mail, folder: str, id: str, sender: str, to: str, created: str, *, reply: str | None = None, length: int | None = None, subject: str | None = "Subject", extra: str = "") -> None:
+    lines  = [f"from: {sender}", f"to: {to}", f"created: {created}"]
+    lines += [f"in-reply-to: {reply}"] if reply else []
+    lines += [f"thread-length: {length}"] if length else []
+    body   = f"# {subject}\n" if subject else "No heading.\n"
+    (mail.mailbox.folder / folder / f"{id}.md").write_text("---\n" + "\n".join(lines) + f"\n{extra}---\n\n" + body, encoding="utf-8")
 
 
-def test_one_waiting_says_how_long_in_local_time(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, _, macs = boxes
-    delivered(arch, macs, "inbox", "20261109094600-arch-macs.md", "arch", "macs", "2026-11-09 09:46:00+00:00", subject="Please ship")
+def delivered(sender: Mail, recipient: Mail, folder: str, id: str, created: str, **options: object) -> None:
+    """
+    A message as `send` leaves it: in the sender's `sent/`, and in the recipient's inbox or, once filed, archive.
+    """
 
-    text = traffic(spaces).to_text()
-
-    assert '  arch waiting on macs: 2h 14m, since 20:46:00+11:00: "Please ship" (20261109094600-arch-macs.md, 1 in the thread, in macs\'s inbox)\n' in text
-
-
-def test_a_thread_at_its_cap_and_one_near_it_are_warned_of(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, macs = boxes
-    delivered(macs, arch, "inbox", "20261109110000-macs-arch.md", "macs", "arch", "2026-11-09 11:00:00+00:00", reply="20261109100000-arch-macs.md", length=10)
-    delivered(mama, arch, "inbox", "20261109110500-mama-arch.md", "mama", "arch", "2026-11-09 11:05:00+00:00", length=8)
-    delivered(mama, arch, "archive", "20261108110500-mama-arch.md", "mama", "arch", "2026-11-08 11:05:00+00:00", length=10)
-
-    text = traffic(spaces).to_text()
-
-    assert "  at-cap: 20261109110000-macs-arch.md: thread 20261109100000-arch-macs.md is at 10 of 10 messages (macs and arch)\n" in text
-    assert "  near-cap: 20261109110500-mama-arch.md: thread 20261109110500-mama-arch.md is at 8 of 10 messages (mama and arch)\n" in text
-    assert "20261108110500-mama-arch.md" not in text
+    for mail, where in ((sender, "sent"), (recipient, folder)):
+        put(mail, where, id, sender.mailbox.address, recipient.mailbox.address, created, **options)  # type: ignore[arg-type]
 
 
-def test_held_outbox_gone_and_unknown_states(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, _ = boxes
-    put(mama, "outbox", "20261109113000-mama-ghost.md", "mama", "ghost", "2026-11-09 11:30:00+00:00")
-    put(mama, "outbox", "20261109113100-mama-arch.md", "mama", "arch", "2026-11-09 11:31:00+00:00")
-    put(arch, "archive", "20261101000000-arch-oldname.md", "arch", "oldname", "2026-11-01 00:00:00+00:00")
-    put(arch, "archive", "20261109113200-arch-macs.md", "arch", "macs", "2026-11-09 11:32:00+00:00")
-
-    found = traffic(spaces)
-    text  = found.to_text(everything=True)
-
-    assert by_newest(found) == {
-        "20261101000000-arch-oldname.md": State.GONE,
-        "20261109113000-mama-ghost.md":   State.HELD,
-        "20261109113100-mama-arch.md":    State.OUTBOX,
-        "20261109113200-arch-macs.md":    State.UNKNOWN,
-    }
-    assert "held in mama's outbox)" in text
-    assert "in mama's outbox, not delivered yet)" in text
-    assert "no microbox has the address oldname now)" in text
-    assert "macs's copy not found)" in text
-    assert "  held: 20261109113000-mama-ghost.md: held in mama's outbox: no microbox has the address 'ghost'\n" in text
-    assert "oldname" not in found.to_text().split("Waiting")[1]
+def traffic(office: PostOffice, since: datetime | None = None, pattern: str | None = None, now: datetime = NOW) -> Traffic:
+    return Traffic.from_office(office, office.settings().thread_limit, now, since, pattern)
 
 
-def test_an_inbox_message_older_than_a_day_is_warned_of(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, _ = boxes
-    delivered(arch, mama, "inbox", "20261107100000-arch-mama.md", "arch", "mama", "2026-11-07 10:00:00+00:00")
+class TestThreads:
+    def test_a_two_way_thread_answered_and_archived_is_settled(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(arch, mama, "archive", "20261108T010000Z-aaaa", "2026-11-08T01:00:00+00:00")
+        delivered(mama, arch, "archive", "20261108T020000Z-bbbb", "2026-11-08T02:00:00+00:00", reply="20261108T010000Z-aaaa", length=2)
 
-    assert "  stale-inbox: 20261107100000-arch-mama.md: in mama's inbox for 2d 2h, since 2026-11-07 21:00:00+11:00\n" in traffic(spaces).to_text()
+        found    = traffic(office)
+        [thread] = found.threads()
 
+        assert (thread.root, thread.newest.id, thread.state) == ("20261108T010000Z-aaaa", "20261108T020000Z-bbbb", State.ARCHIVED)
+        assert found.pairs() == {("fx/arch", "fx/mama"): 1, ("fx/mama", "fx/arch"): 1}
+        assert "Waiting, oldest first:\n  none\n  (1 more whose newest message" in found.to_text()
+        assert "fx/mama waiting on fx/arch" in found.to_text(everything=True)
 
-def test_since_counts_only_later_messages(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, _ = boxes
-    delivered(arch, mama, "archive", "20261101000000-arch-mama.md", "arch", "mama", "2026-11-01 00:00:00+00:00")
-    delivered(arch, mama, "archive", "20261109000000-arch-mama.md", "arch", "mama", "2026-11-09 00:00:00+00:00")
-    delivered(arch, mama, "archive", "x-arch-mama.md", "arch", "mama", "whenever")
+    def test_a_thread_whose_newest_message_needs_no_reply_waits_on_nobody(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(arch, mama, "archive", "20261108T010000Z-aaaa", "2026-11-08T01:00:00+00:00")
+        delivered(mama, arch, "inbox",   "20261108T020000Z-bbbb", "2026-11-08T02:00:00+00:00", reply="20261108T010000Z-aaaa", length=2, extra="no-reply-needed: true\n")
 
-    assert traffic(spaces).pairs() == {("arch", "mama"): 3}
+        found    = traffic(office)
+        [thread] = found.threads()
 
-    found = traffic(spaces, since=datetime(2026, 11, 8, tzinfo=UTC))
-    assert found.pairs() == {("arch", "mama"): 1}
-    assert found.to_text().startswith("Messages, since 2026-11-08 11:00:00+11:00:\n  arch → mama     1    mama → arch     0\n")
+        assert (thread.state, thread.needs_no_reply, thread.settled) == (State.INBOX, True, True)
+        assert "Waiting, oldest first:\n  none\n  (1 more whose newest message needs no reply" in found.to_text()
+        assert "in fx/arch's inbox, no reply needed)" in found.to_text(everything=True)
+        assert "waiting" not in found.to_dot()
+        assert json.loads(found.to_json())["threads"][0]["no_reply_needed"] is True
 
+    def test_a_reply_to_a_message_that_needed_none_waits_again(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(arch, mama, "archive", "20261108T010000Z-aaaa", "2026-11-08T01:00:00+00:00", extra="no-reply-needed: true\n")
+        delivered(mama, arch, "inbox",   "20261108T020000Z-bbbb", "2026-11-08T02:00:00+00:00", reply="20261108T010000Z-aaaa", length=2)
 
-def test_a_message_without_a_time_falls_back_on_its_id(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, _ = boxes
-    delivered(arch, mama, "inbox", "20261109110000-arch-mama.md", "arch", "mama", "soon")
-    delivered(arch, mama, "inbox", "x-arch-mama.md", "arch", "mama", "soon", subject=None)
+        [thread] = traffic(office).threads()
 
-    text = traffic(spaces).to_text()
+        assert (thread.waiter, thread.settled) == ("fx/mama", False)
 
-    assert "arch waiting on mama: 1h 0m, since 22:00:00+11:00" in text
-    assert "arch waiting on mama: since an unknown time: (no subject) (x-arch-mama.md" in text
+    def test_a_reply_in_the_same_second_is_the_newest_whatever_its_id(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(arch, mama, "archive", "20261108T010000Z-ffff", "2026-11-08T01:00:00+00:00")
+        delivered(mama, arch, "inbox",   "20261108T010000Z-0000", "2026-11-08T01:00:00+00:00", reply="20261108T010000Z-ffff", length=2)
 
+        [thread] = traffic(office).threads()
 
-def test_replies_group_by_the_root_even_through_a_missing_or_looping_parent(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, _ = boxes
-    delivered(mama, arch, "archive", "20261109010000-mama-arch.md", "mama", "arch", "2026-11-09 01:00:00+00:00", reply="20261108000000-arch-mama")
-    delivered(arch, mama, "inbox",   "20261109020000-arch-mama.md", "arch", "mama", "2026-11-09 02:00:00+00:00", reply="20261109010000-mama-arch.md")
-    delivered(arch, mama, "archive", "a.md", "arch", "mama", "2026-11-01 00:00:00+00:00", reply="b.md")
-    delivered(mama, arch, "archive", "b.md", "mama", "arch", "2026-11-01 01:00:00+00:00", reply="a.md")
+        assert (thread.newest.id, thread.waiter, thread.waited_on) == ("20261108T010000Z-0000", "fx/mama", "fx/arch")
 
-    roots = {thread.root for thread in traffic(spaces).threads()}
+    def test_replies_group_by_the_root_even_through_a_missing_or_looping_parent(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(mama, arch, "archive", "20261109T010000Z-aaaa", "2026-11-09T01:00:00+00:00", reply="20261108T000000Z-gone")
+        delivered(arch, mama, "inbox",   "20261109T020000Z-bbbb", "2026-11-09T02:00:00+00:00", reply="20261109T010000Z-aaaa")
+        delivered(arch, mama, "archive", "a", "2026-11-01T00:00:00+00:00", reply="b")
+        delivered(mama, arch, "archive", "b", "2026-11-01T01:00:00+00:00", reply="a")
 
-    assert roots == {"20261108000000-arch-mama.md", "a.md"}
+        assert {thread.root for thread in traffic(office).threads()} == {"20261108T000000Z-gone", "a"}
 
+    def test_one_id_from_two_senders_is_two_messages_and_a_reply_finds_its_own(self, office: PostOffice, arch: Mail, mama: Mail, macs: Mail) -> None:
+        delivered(arch, macs, "inbox", "20261109T010000Z-same", "2026-11-09T01:00:00+00:00")
+        delivered(mama, arch, "archive", "20261109T010000Z-same", "2026-11-09T01:00:00+00:00")
+        delivered(arch, mama, "inbox", "20261109T020000Z-cccc", "2026-11-09T02:00:00+00:00", reply="20261109T010000Z-same", length=2)
 
-def test_unreadable_messages_and_duplicate_addresses_are_warned_of(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    _, mama, _ = boxes
-    (mama.root / ".microspace" / "mail" / "inbox" / "bad.md").write_text("no front matter\n", encoding="utf-8")
-    spaces.new("twin", "mama")
+        found = traffic(office)
 
-    text = traffic(spaces).to_text()
+        assert found.pairs() == {("fx/arch", "fx/macs"): 1, ("fx/mama", "fx/arch"): 1, ("fx/arch", "fx/mama"): 1}
+        assert sorted((thread.root, thread.waited_on) for thread in found.threads()) == [("20261109T010000Z-same", "fx/macs"), ("20261109T010000Z-same", "fx/mama")]
 
-    assert "  duplicate-address: the address mama is claimed by" in text
-    assert "  unreadable: bad.md: " in text
+    def test_a_reply_from_a_copy_joins_the_thread_and_the_copy_is_no_traffic(self, office: PostOffice, arch: Mail, mama: Mail, macs: Mail) -> None:
+        first = arch.send("fx/mama", replace(HELLO, cc=("fx/macs",)))
+        macs.reply(first.id, None, HELLO)
 
+        found    = traffic(office, now=datetime.now(UTC))
+        [thread] = found.threads()
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
-def test_a_directory_it_may_not_look_in_is_warned_of(spaces: Spaces) -> None:
-    hidden = spaces.directory / "hidden"
-    hidden.mkdir()
-    hidden.chmod(0)
+        assert found.pairs() == {("fx/arch", "fx/mama"): 1, ("fx/macs", "fx/arch"): 1}
+        assert (thread.root, thread.waiter, thread.waited_on, thread.state) == (first.id, "fx/macs", "fx/arch", State.INBOX)
 
-    try:
-        text = traffic(spaces).to_text()
+    def test_gone_and_unknown_states(self, office: PostOffice, arch: Mail, macs: Mail) -> None:
+        put(arch, "sent", "20261101T000000Z-aaaa", "fx/arch", "fx/oldname", "2026-11-01T00:00:00+00:00")
+        put(arch, "sent", "20261109T113200Z-bbbb", "fx/arch", "fx/macs", "2026-11-09T11:32:00+00:00")
 
-    finally:
-        hidden.chmod(stat.S_IRWXU)
+        found = traffic(office)
+        text  = found.to_text(everything=True)
 
-    assert f"  unreadable: not allowed to look in {hidden}" in text
-
-
-def test_an_empty_macrospace(spaces: Spaces) -> None:
-    assert traffic(spaces).to_text() == "Messages, all time:\n  none\n\nWaiting, oldest first:\n  none\n\nWarnings:\n  none\n"
-
-
-def test_a_missing_mail_folder_is_passed_over(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    _, mama, _ = boxes
-    (mama.root / ".microspace" / "mail" / "inbox").rmdir()
-
-    assert traffic(spaces).threads() == []
-
-
-def test_json(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, macs = boxes
-    delivered(arch, macs, "inbox", "20261109094600-arch-macs.md", "arch", "macs", "2026-11-09 09:46:00+00:00")
-    delivered(arch, mama, "archive", "20261108010000-arch-mama.md", "arch", "mama", "2026-11-08 01:00:00+00:00")
-    put(mama, "inbox", "x-arch-mama.md", "arch", "mama", "soon")
-
-    data = json.loads(traffic(spaces, since=datetime(2026, 11, 1, tzinfo=UTC)).to_json())
-
-    assert (data["generated"], data["since"]) == ("2026-11-09T23:00:00+11:00", "2026-11-01T11:00:00+11:00")
-    assert [agent["address"] for agent in data["agents"]] == ["arch", "macs", "mama"]
-    assert data["pairs"] == [{"from": "arch", "to": "macs", "count": 1}, {"from": "arch", "to": "mama", "count": 1}]
-    assert data["threads"][0] == {"root": "x-arch-mama.md", "newest": "x-arch-mama.md", "subject": "Subject", "from": "arch", "to": "mama", "created": None, "waiting_seconds": None, "thread_length": 1, "state": "inbox"}
-    assert data["threads"][2] == {
-        "root": "20261109094600-arch-macs.md", "newest": "20261109094600-arch-macs.md", "subject": "Subject", "from": "arch", "to": "macs",
-        "created": "2026-11-09T20:46:00+11:00", "waiting_seconds": 8040, "thread_length": 1, "state": "inbox",
-    }
-    assert [thread["state"] for thread in data["threads"]] == ["inbox", "archived", "inbox"]
-    assert data["warnings"] == []
+        assert {thread.newest.id: thread.state for thread in found.threads()} == {"20261101T000000Z-aaaa": State.GONE, "20261109T113200Z-bbbb": State.UNKNOWN}
+        assert "fx/oldname has no mailbox now)" in text
+        assert "fx/macs's copy not found)" in text
+        assert "fx/oldname" not in found.to_text().split("Waiting")[1]
 
 
-def test_dot(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, macs = boxes
-    delivered(arch, macs, "inbox", "20261109094600-arch-macs.md", "arch", "macs", "2026-11-09 09:46:00+00:00")
-    delivered(arch, macs, "archive", "20261109000000-arch-macs.md", "arch", "macs", "2026-11-09 00:00:00+00:00")
-    delivered(arch, macs, "archive", "20261108000000-arch-macs.md", "arch", "macs", "2026-11-08 00:00:00+00:00")
-    delivered(arch, mama, "archive", "20261108010000-arch-mama.md", "arch", "mama", "2026-11-08 01:00:00+00:00")
-    put(arch, "inbox", "x-mama-arch.md", "mama", "arch", "soon")
+class TestText:
+    def test_one_waiting_says_how_long_in_local_time(self, office: PostOffice, arch: Mail, macs: Mail) -> None:
+        delivered(arch, macs, "inbox", "20261109T094600Z-aaaa", "2026-11-09T09:46:00+00:00", subject="Please ship")
 
-    dot = traffic(spaces).to_dot()
+        assert '  fx/arch waiting on fx/macs: 2h 14m, since 20:46: "Please ship" (20261109T094600Z-aaaa, 1 in the thread, in fx/macs\'s inbox)\n' in traffic(office).to_text()
 
-    assert dot.startswith('digraph macromail {\n  rankdir=LR;\n  node [shape=box, style=rounded, fontname="Helvetica"];\n  edge [fontname="Helvetica"];\n  "arch";\n  "macs";\n  "mama";\n')
-    assert '  "arch" -> "macs" [label="3", penwidth=2.58];\n' in dot
-    assert '  "arch" -> "macs" [style=dashed, color=red, fontcolor=red, label="waiting 2h 14m"];\n' in dot
-    assert '  "mama" -> "arch" [style=dashed, color=red, fontcolor=red, label="waiting"];\n' in dot
-    assert '"arch" -> "mama" [style=dashed' not in dot
-    assert '"arch" -> "mama" [style=dashed' in traffic(spaces).to_dot(everything=True)
-    assert dot.endswith("}\n")
+    def test_a_message_with_no_time_or_subject(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(arch, mama, "inbox", "x", "soon", subject=None)
+
+        assert 'fx/arch waiting on fx/mama: since an unknown time: "(no subject)" (x, ' in traffic(office).to_text()
+
+    def test_since_counts_only_later_messages(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(arch, mama, "archive", "20261101T000000Z-aaaa", "2026-11-01T00:00:00+00:00")
+        delivered(arch, mama, "archive", "20261109T000000Z-bbbb", "2026-11-09T00:00:00+00:00")
+        delivered(arch, mama, "archive", "x", "whenever")
+
+        assert traffic(office).pairs() == {("fx/arch", "fx/mama"): 3}
+
+        found = traffic(office, since=datetime(2026, 11, 8, tzinfo=UTC))
+        assert found.pairs() == {("fx/arch", "fx/mama"): 1}
+        assert found.to_text().startswith("Messages, since 2026-11-08 11:00:\n  fx/arch → fx/mama     1    fx/mama → fx/arch     0\n")
+
+    def test_an_empty_post_office(self, office: PostOffice) -> None:
+        assert traffic(office).to_text() == "Messages, all time:\n  none\n\nWaiting, oldest first:\n  none\n\nWarnings:\n  none\n"
+
+    def test_match_keeps_mail_to_or_from_the_addresses_it_matches(self, office: PostOffice, arch: Mail, mama: Mail, macs: Mail) -> None:
+        delivered(arch, mama, "inbox", "20261109T010000Z-aaaa", "2026-11-09T01:00:00+00:00")
+        delivered(mama, macs, "inbox", "20261109T020000Z-bbbb", "2026-11-09T02:00:00+00:00")
+
+        found = traffic(office, pattern="*/arch")
+
+        assert found.pairs() == {("fx/arch", "fx/mama"): 1}
+        assert found.addresses == ["fx/arch"]
+
+    def test_match_on_one_side_still_knows_the_other_side_has_a_mailbox(self, office: PostOffice, arch: Mail, macs: Mail) -> None:
+        put(arch, "sent", "20261109T113200Z-bbbb", "fx/arch", "fx/macs", "2026-11-09T11:32:00+00:00")
+
+        [thread] = traffic(office, pattern="*/arch").threads()
+
+        assert thread.state is State.UNKNOWN
+
+
+class TestWarnings:
+    def test_a_thread_at_its_limit_and_one_near_it(self, office: PostOffice, arch: Mail, mama: Mail, macs: Mail) -> None:
+        limit = office.settings().thread_limit
+        delivered(macs, arch, "inbox",   "20261109T110000Z-aaaa", "2026-11-09T11:00:00+00:00", reply="20261109T100000Z-root", length=limit)
+        delivered(mama, arch, "inbox",   "20261109T110500Z-bbbb", "2026-11-09T11:05:00+00:00", length=limit - 2)
+        delivered(mama, arch, "archive", "20261108T110500Z-cccc", "2026-11-08T11:05:00+00:00", length=limit)
+
+        text = traffic(office).to_text()
+
+        assert f"  at-limit: 20261109T110000Z-aaaa: thread 20261109T100000Z-root is at {limit} of {limit} messages (fx/macs and fx/arch)\n" in text
+        assert f"  near-limit: 20261109T110500Z-bbbb: thread 20261109T110500Z-bbbb is at {limit - 2} of {limit} messages (fx/mama and fx/arch)\n" in text
+        assert "20261108T110500Z-cccc" not in text
+
+    def test_an_inbox_message_older_than_a_day(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        delivered(arch, mama, "inbox", "20261107T100000Z-aaaa", "2026-11-07T10:00:00+00:00")
+
+        assert "  stale-inbox: 20261107T100000Z-aaaa: in fx/mama's inbox for 2d 2h, since 2026-11-07 21:00\n" in traffic(office).to_text()
+
+    def test_unreadable_messages_and_registrations(self, office: PostOffice, mama: Mail) -> None:
+        (mama.mailbox.inbox / "bad.md").write_text("no front matter\n", encoding="utf-8")
+        (broken := office.mailboxes / "fx" / "broken").mkdir()
+        (broken / "mailbox.toml").write_text("not toml", encoding="utf-8")
+
+        text = traffic(office).to_text()
+
+        assert "  unreadable: bad: " in text
+        assert f"  unreadable: {broken / 'mailbox.toml'}" in text
+
+    def test_a_missing_mail_folder_and_an_alias_are_passed_over(self, office: PostOffice, arch: Mail, mama: Mail) -> None:
+        alias(office.mailboxes, "fx/old", mama.mailbox)
+        mama.mailbox.inbox.rmdir()
+
+        found = traffic(office)
+
+        assert (found.threads(), found.addresses) == ([], ["fx/arch", "fx/mama"])
+
+
+class TestFormats:
+    def test_json(self, office: PostOffice, arch: Mail, mama: Mail, macs: Mail) -> None:
+        delivered(arch, macs, "inbox", "20261109T094600Z-aaaa", "2026-11-09T09:46:00+00:00")
+        delivered(arch, mama, "archive", "20261108T010000Z-bbbb", "2026-11-08T01:00:00+00:00")
+        put(mama, "inbox", "x", "fx/arch", "fx/mama", "soon")
+
+        data = json.loads(traffic(office, since=datetime(2026, 11, 1, tzinfo=UTC)).to_json())
+
+        assert (data["generated"], data["since"], data["addresses"]) == ("2026-11-09T23:00:00+11:00", "2026-11-01T11:00:00+11:00", ["fx/arch", "fx/macs", "fx/mama"])
+        assert data["pairs"] == [{"from": "fx/arch", "to": "fx/macs", "count": 1}, {"from": "fx/arch", "to": "fx/mama", "count": 1}]
+        assert data["threads"][0] == {"root": "x", "newest": "x", "subject": "Subject", "from": "fx/arch", "to": "fx/mama", "created": None, "waiting_seconds": None, "thread_length": 1, "state": "inbox", "no_reply_needed": False}
+        assert data["threads"][2] == {
+            "root": "20261109T094600Z-aaaa", "newest": "20261109T094600Z-aaaa", "subject": "Subject", "from": "fx/arch", "to": "fx/macs",
+            "created": "2026-11-09T20:46:00+11:00", "waiting_seconds": 8040, "thread_length": 1, "state": "inbox", "no_reply_needed": False,
+        }
+        assert [thread["state"] for thread in data["threads"]] == ["inbox", "archived", "inbox"]
+        assert data["warnings"] == []
+
+    def test_dot(self, office: PostOffice, arch: Mail, mama: Mail, macs: Mail) -> None:
+        delivered(arch, macs, "inbox",   "20261109T094600Z-aaaa", "2026-11-09T09:46:00+00:00")
+        delivered(arch, macs, "archive", "20261109T000000Z-bbbb", "2026-11-09T00:00:00+00:00")
+        delivered(arch, macs, "archive", "20261108T000000Z-cccc", "2026-11-08T00:00:00+00:00")
+        delivered(arch, mama, "archive", "20261108T010000Z-dddd", "2026-11-08T01:00:00+00:00")
+        put(arch, "inbox", "x", "fx/mama", "fx/arch", "soon")
+
+        dot = traffic(office).to_dot()
+
+        assert dot.startswith('digraph macromail {\n  rankdir=LR;\n  node [shape=box, style=rounded, fontname="Helvetica"];\n  edge [fontname="Helvetica"];\n  "fx/arch";\n  "fx/macs";\n  "fx/mama";\n')
+        assert '  "fx/arch" -> "fx/macs" [label="3", penwidth=2.58];\n' in dot
+        assert '  "fx/arch" -> "fx/macs" [style=dashed, color=red, fontcolor=red, label="waiting 2h 14m"];\n' in dot
+        assert '  "fx/mama" -> "fx/arch" [style=dashed, color=red, fontcolor=red, label="waiting"];\n' in dot
+        assert '"fx/arch" -> "fx/mama" [style=dashed' not in dot
+        assert '"fx/arch" -> "fx/mama" [style=dashed' in traffic(office).to_dot(everything=True)
+        assert dot.endswith("}\n")
 
 
 def fake_dot(directory: Path, script: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -229,21 +262,20 @@ def fake_dot(directory: Path, script: str, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("PATH", str(directory))
 
 
-def test_svg_through_dot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_dot(tmp_path, 'while read -r _; do :; done; echo "<svg/>"', monkeypatch)
-    assert to_svg("digraph {}\n") == "<svg/>\n"
+class TestSVG:
+    def test_through_dot(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake_dot(tmp_path, 'while read -r _; do :; done; echo "<svg/>"', monkeypatch)
+        assert to_svg("digraph {}\n") == "<svg/>\n"
 
+    def test_without_dot(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PATH", str(tmp_path))
+        assert to_svg("digraph {}\n") is None
 
-def test_svg_without_dot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PATH", str(tmp_path))
-    assert to_svg("digraph {}\n") is None
+    def test_when_dot_fails(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake_dot(tmp_path, "while read -r _; do :; done; echo broken >&2; exit 1", monkeypatch)
 
-
-def test_svg_when_dot_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_dot(tmp_path, "while read -r _; do :; done; echo broken >&2; exit 1", monkeypatch)
-
-    with pytest.raises(TrafficError, match="dot failed: broken"):
-        to_svg("digraph {}\n")
+        with pytest.raises(TrafficError, match="dot failed: broken"):
+            to_svg("digraph {}\n")
 
 
 @pytest.mark.parametrize(("span", "text"), [
@@ -254,12 +286,3 @@ def test_svg_when_dot_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 ])
 def test_duration(span: timedelta, text: str) -> None:
     assert duration(span) == text
-
-
-def test_a_cc_copy_is_no_traffic(spaces: Spaces, boxes: tuple[Space, Space, Space]) -> None:
-    arch, mama, macs = boxes
-    delivered(mama, macs, "inbox", "20261108010000-mama-macs.md", "mama", "macs", "2026-11-08 01:00:00+00:00")
-    copy = "---\nfrom: mama\nto: arch\ncopy-of: macs\ncreated: 2026-11-08 01:00:00+00:00\n---\n\n# Subject\n"
-    (arch.root / ".microspace" / "mail" / "inbox" / "20261108010000-mama-arch.md").write_text(copy, encoding="utf-8")
-
-    assert traffic(spaces).pairs() == {("mama", "macs"): 1}

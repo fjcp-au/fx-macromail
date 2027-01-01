@@ -1,790 +1,392 @@
-import json
-import threading
+"""
+Sending, replying, copies and threads; checking, reading, keeping and archiving an inbox.
+"""
 
-from datetime import UTC, datetime, timedelta, timezone
-from pathlib  import Path
+import logging
+import os
+import re
+
+from dataclasses import replace
+from datetime    import UTC, datetime, timedelta
+from pathlib     import Path
 
 import pytest
 
-from conftest import CONVOS_DIR, Space, Spaces, envelope_text, write_config
-
-from fx_macromail           import mail as mail_module, routing
-from fx_macromail.box       import Box
-from fx_macromail.deliverer import deliver
-from fx_macromail.envelope  import Envelope
-from fx_macromail.files     import replace_whole
-from fx_macromail.mail      import MAX_THREAD_LENGTH, Inbox, Mail, MailError, Reply, message_id, message_text
-from fx_macromail.routing   import ARCHIVED_CONVOS
+from fx_macromail.envelope   import Envelope, Priority
+from fx_macromail.files      import link_new
+from fx_macromail.identity   import Identity
+from fx_macromail.mail       import Mail, MailError, Options, message_text, parse_header
+from fx_macromail.mailbox    import alias, register
+from fx_macromail.postoffice import PostOffice
+from fx_macromail.presence   import State, set_presence
 
 
-NOW = datetime(2026, 11, 3, 9, 14, 22, 123456, tzinfo=UTC)
-ID  = "20261103091422-mica-macs.md"
+HELLO = Options("# Hello\n\nText.\n")
 
 
-@pytest.fixture
-def mica(spaces: Spaces) -> Space:
-    return spaces.new("mica", "mica")
+def mail_of(office: PostOffice, tmp_path: Path, address: str) -> Mail:
+    (folder := tmp_path / "ids" / address.replace("/", "-")).mkdir(parents=True)
+    return Mail.from_mailbox(register(office.mailboxes, address, Identity(folder / ".macromail", address)), office.settings())
 
 
 @pytest.fixture
-def mail(mica: Space) -> Mail:
-    return Mail.from_root(mica.root)
+def me(office: PostOffice, tmp_path: Path) -> Mail:
+    return mail_of(office, tmp_path, "fx/me")
+
+
+@pytest.fixture
+def you(office: PostOffice, tmp_path: Path) -> Mail:
+    return mail_of(office, tmp_path, "fx/you")
+
+
+@pytest.fixture
+def them(office: PostOffice, tmp_path: Path) -> Mail:
+    return mail_of(office, tmp_path, "fx/them")
+
+
+def names(folder: Path) -> list[str]:
+    return sorted(os.listdir(folder))
+
+
+class TestSend:
+    def test_it_delivers_and_keeps_a_copy_in_sent(self, me: Mail, you: Mail, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.INFO)
+        sent = me.send("fx/you", HELLO)
+
+        assert names(you.mailbox.inbox) == [f"{sent.id}.md"]
+        assert names(me.mailbox.sent) == [f"{sent.id}.md"]
+        read = Envelope.from_text(you.read(sent.id))
+        assert (read.sender, read.recipient, read.subject, read.priority) == ("fx/me", "fx/you", "Hello", Priority.NORMAL)
+        assert read.created.endswith("+00:00")
+        assert sent.id.startswith(read.created[:4])
+        assert f"sent {sent.id} from fx/me to fx/you, priority normal" in caplog.text
+
+    def test_the_envelope_is_aligned_in_its_order(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", replace(HELLO, priority=Priority.URGENT, no_reply_needed=True, headers=(("reason", "a test"),)))
+        lines = you.read(sent.id).splitlines()
+
+        assert [line.split(":")[0] for line in lines[1:7]] == ["from", "to", "created", "priority", "no-reply-needed", "reason"]
+        assert lines[4] == "priority:        urgent"
+        assert lines[7:] == ["---", "", "# Hello", "", "Text."]
+
+    def test_copies_go_once_each_never_to_the_sender_or_recipient(self, me: Mail, you: Mail, them: Mail) -> None:
+        sent = me.send("fx/you", replace(HELLO, cc=("fx/them", "fx/you", "fx/them")))
+
+        assert sent.copies == ["fx/them"]
+        copy = Envelope.from_text(them.read(sent.id))
+        assert (copy.copy_of, copy.no_reply_needed, copy.cc) == ("fx/you", True, ("fx/them",))
+        assert Envelope.from_text(you.read(sent.id)).cc == ("fx/them",)
 
+    def test_a_cc_of_yourself_is_refused(self, me: Mail, you: Mail) -> None:
+        with pytest.raises(MailError, match="fx/me is your own address"):
+            me.send("fx/you", replace(HELLO, cc=("fx/me",)))
 
-def test_a_directory_without_a_microbox_has_no_mail(spaces: Spaces) -> None:
-    with pytest.raises(MailError, match="has no .microspace/mail/: run `fx-macromail init --microbox DIR`"):
-        Mail.from_root(spaces.new("plain").root)
+    def test_an_alias_goes_to_its_address_with_a_note(self, me: Mail, you: Mail, office: PostOffice) -> None:
+        alias(office.mailboxes, "fx/old", you.mailbox)
+        sent = me.send("fx/old", HELLO)
 
+        assert sent.recipient == "fx/you"
+        assert sent.notes == ["note: fx/old is an alias of fx/you, so it goes there"]
 
-def test_mail_creates_any_missing_folders(mica: Space) -> None:
-    for folder in mica.microbox.folders:
-        folder.rmdir()
+    def test_an_alias_whose_address_is_gone_is_refused(self, me: Mail, you: Mail, office: PostOffice) -> None:
+        alias(office.mailboxes, "fx/old", you.mailbox)
+        you.mailbox.registration_path.unlink()
 
-    Mail.from_root(mica.root).send("macs", "Hello.\n", now=NOW)
-    assert mica.names(mica.microbox.outbox) == [ID]
-    assert all(folder.is_dir() for folder in mica.microbox.folders)
+        with pytest.raises(MailError, match="which has no mailbox of its own"):
+            me.send("fx/old", HELLO)
 
+    @pytest.mark.parametrize(("to", "options", "message"), [
+        ("fx/nobody", HELLO,                                             "not a registered address"),
+        ("../x",      HELLO,                                             "not a valid address"),
+        ("fx/you",    replace(HELLO, cc=("fx/../../x",)),                "not a valid address"),
+        ("FX/You",    HELLO,                                             "not a valid address"),
+        ("fx//you",   HELLO,                                             "not a valid address"),
+        ("fx/you/",   HELLO,                                             "not a valid address"),
+        ("fx/you",    replace(HELLO, cc=("FX/Them",)),                  "not a valid address"),
+        ("fx/you",    replace(HELLO, cc=("fx//them",)),                 "not a valid address"),
+        ("fx/you",    replace(HELLO, headers=(("why", '"a"'),)),        "matching quotes"),
+        ("fx/you",    replace(HELLO, headers=(("why", "'a'"),)),        "matching quotes"),
+        ("fx/me",     HELLO,                                             "your own address"),
+        ("fx/you",    Options(" \n"),                                    "the message is empty"),
+        ("fx/you",    replace(HELLO, headers=(("Bad", "x"),)),           "a key is lowercase"),
+        ("fx/you",    replace(HELLO, headers=(("cc", "x"),)),            "sets that key itself"),
+        ("fx/you",    replace(HELLO, headers=(("why", "a\nb"),)),        "must be one line"),
+        ("fx/you",    replace(HELLO, headers=(("why", "a"), ("why", "b"))), "given twice"),
+        ("fx/you",    replace(HELLO, cc=("fx/nobody",)),                 "not a registered address"),
+    ])
+    def test_nothing_is_written_when_a_check_fails(self, me: Mail, you: Mail, to: str, options: Options, message: str) -> None:
+        with pytest.raises(MailError, match=message):
+            me.send(to, options)
 
-def test_send_posts_an_enveloped_message_to_the_outbox(mica: Space, mail: Mail) -> None:
-    assert mail.send("macs", "# Hello\n\nThe backlog, please.\n", now=NOW) == ID
+        assert names(you.mailbox.inbox) == names(me.mailbox.sent) == []
 
-    text = (mica.microbox.outbox / ID).read_text(encoding="utf-8")
-    assert text == "---\nfrom:    mica\nto:      macs\ncreated: 2026-11-03 09:14:22+00:00\n---\n\n# Hello\n\nThe backlog, please.\n"
-    assert Envelope.from_text(text) == Envelope("mica", "macs", "2026-11-03 09:14:22+00:00", subject="Hello")
+    def test_an_id_taken_in_the_inbox_meanwhile_is_chosen_again(self, me: Mail, you: Mail, monkeypatch: pytest.MonkeyPatch) -> None:
+        tokens = iter(["aaaa", "aaaa", "bbbb"])
+        monkeypatch.setattr("secrets.token_hex", lambda size: next(tokens))
+        real_link          = link_new
+        raced: list[Path]  = []
 
+        def racing_link(data: bytes, target: Path) -> None:
+            if not raced:
+                raced.append(target)
+                target.write_bytes(b"theirs")
 
-def test_send_leaves_no_part_file(mica: Space, mail: Mail) -> None:
-    mail.send("macs", "Hello.\n", now=NOW)
-    assert mica.names(mica.microbox.outbox) == [ID]
+            real_link(data, target)
 
+        monkeypatch.setattr("fx_macromail.mail.link_new", racing_link)
+        sent = me.send("fx/you", HELLO)
 
-def test_send_ends_the_content_with_a_newline(mica: Space, mail: Mail) -> None:
-    mail.send("macs", "Hello.", now=NOW)
-    assert (mica.microbox.outbox / ID).read_text(encoding="utf-8").endswith("\n\nHello.\n")
+        assert raced[0].name != f"{sent.id}.md"
+        assert you.read(sent.id).endswith("Text.\n")
+        assert len(names(you.mailbox.inbox)) == 2
 
+    @pytest.mark.parametrize("folder", ["inbox", "archive"])
+    def test_an_id_already_in_use_is_never_chosen(self, me: Mail, you: Mail, monkeypatch: pytest.MonkeyPatch, folder: str) -> None:
+        now    = datetime(2027, 1, 2, 3, 4, 5, tzinfo=UTC)
+        tokens = iter(["aaaa", "bbbb", "cccc"])
+        monkeypatch.setattr("secrets.token_hex", lambda size: next(tokens))
+        (getattr(you.mailbox, folder) / "20270102T030405Z-aaaa.md").touch()
+        (me.mailbox.sent / "20270102T030405Z-bbbb.md").touch()
 
-def test_send_stamps_the_time_in_utc() -> None:
-    sydney = datetime(2026, 11, 3, 20, 14, 22, tzinfo=timezone(timedelta(hours=11)))
-    assert "created: 2026-11-03 09:14:22+00:00\n" in message_text("mica", "macs", sydney.astimezone(UTC), "Hi.\n")
+        assert me._free_id(now, ["fx/you"]) == "20270102T030405Z-cccc"
 
+    def test_it_gives_up_when_every_id_is_taken(self, me: Mail, you: Mail, monkeypatch: pytest.MonkeyPatch) -> None:
+        def always_taken(data: bytes, target: Path) -> None:
+            raise FileExistsError(target)
 
-def test_send_defaults_to_now(mica: Space, mail: Mail) -> None:
-    name = mail.send("macs", "Hello.\n")
-    assert name.endswith("-mica-macs.md")
-    assert mica.names(mica.microbox.outbox) == [name]
+        monkeypatch.setattr("fx_macromail.mail.link_new", always_taken)
 
+        with pytest.raises(MailError, match="no free message id"):
+            me.send("fx/you", HELLO)
 
-def test_send_bumps_the_id_when_the_second_is_taken(mica: Space, mail: Mail) -> None:
-    ids = [mail.send("macs", f"Message {n}.\n", now=NOW) for n in range(3)]
-    assert ids == [ID, "20261103091422-mica-macs-2.md", "20261103091422-mica-macs-3.md"]
+    def test_a_failed_first_write_sends_nothing(self, me: Mail, you: Mail, monkeypatch: pytest.MonkeyPatch) -> None:
+        def full(data: bytes, target: Path) -> None:
+            raise OSError("disk full")
 
+        monkeypatch.setattr("fx_macromail.mail.link_new", full)
 
-def test_send_bumps_past_an_id_already_delivered_and_archived(mica: Space, mail: Mail) -> None:
-    (mica.microbox.archive / ID).write_text("delivered\n", encoding="utf-8")
-    assert mail.send("macs", "Hello.\n", now=NOW) == "20261103091422-mica-macs-2.md"
+        with pytest.raises(MailError, match="can't deliver to fx/you, so nothing was sent: disk full"):
+            me.send("fx/you", HELLO)
 
+        assert names(me.mailbox.sent) == []
 
-def test_send_refuses_the_microbox_own_address(mail: Mail) -> None:
-    with pytest.raises(MailError, match="'mica' is this microbox's own address"):
-        mail.send("mica", "Hello.\n", now=NOW)
+    def test_a_failed_later_write_still_writes_sent_and_says_what_was_not_made(self, me: Mail, you: Mail, them: Mail) -> None:
+        them.mailbox.inbox.rmdir()
+        them.mailbox.inbox.write_text("", encoding="utf-8")
 
+        sent = me.send("fx/you", replace(HELLO, cc=("fx/them",)))
 
-@pytest.mark.parametrize("content", ["", "  \n\n"])
-def test_send_refuses_an_empty_message(mail: Mail, content: str) -> None:
-    with pytest.raises(MailError, match="the message is empty"):
-        mail.send("macs", content, now=NOW)
+        assert sent.copies == []
+        assert [failure.split(":")[0] for failure in sent.failed] == ["the copy to fx/them"]
+        assert names(me.mailbox.sent) == [f"{sent.id}.md"]
 
+    def test_an_alias_has_no_mail(self, me: Mail, office: PostOffice) -> None:
+        old = alias(office.mailboxes, "fx/old", me.mailbox)
 
-def test_send_needs_a_usable_config(mica: Space, mail: Mail) -> None:
-    write_config(mica, "[mail]\naddress = 7\n")
+        with pytest.raises(MailError, match="fx/old is an alias"):
+            Mail.from_mailbox(old, office.settings())
 
-    with pytest.raises(MailError, match="config.toml: the address must be a string"):
-        mail.send("macs", "Hello.\n", now=NOW)
 
+class TestPresenceNote:
+    def test_a_recipient_offline_is_noted_after_sending(self, me: Mail, you: Mail) -> None:
+        now = datetime.now(UTC)
+        set_presence(you.mailbox, State.OFFLINE, now + timedelta(hours=1), now)
 
-def test_check_lists_the_inbox_messages_oldest_first(mica: Space, mail: Mail) -> None:
-    inbox = mica.microbox.inbox
+        assert [note for note in me.send("fx/you", HELLO).notes if "offline" in note] != []
 
-    for name in ["20261103091500-macs-mica.md", "20261103091422-macs-mica.md", ".20261103091600-macs-mica.md.1.part", "notes.txt"]:
-        (inbox / name).write_text("x", encoding="utf-8")
+    def test_a_recipient_working_or_with_no_presence_is_not(self, me: Mail, you: Mail) -> None:
+        assert me.send("fx/you", HELLO).notes == []
 
-    (inbox / "folder.md").mkdir()
-    assert mail.check() == ["20261103091422-macs-mica.md", "20261103091500-macs-mica.md"]
+        now = datetime.now(UTC)
+        set_presence(you.mailbox, State.WORKING, now + timedelta(hours=1), now)
 
+        assert me.send("fx/you", HELLO).notes == []
 
-def test_check_an_empty_inbox(mail: Mail) -> None:
-    assert mail.check() == []
 
+class TestReply:
+    def test_it_goes_to_the_sender_with_the_thread(self, me: Mail, you: Mail) -> None:
+        first = me.send("fx/you", HELLO)
+        reply = you.reply(f"{first.id}.md", None, HELLO)
 
-def routed(mica: Space, recipient: str | None = "two") -> None:
-    """
-    mica has live conversations one and two, and an archived one, old; its inbox holds a message for each case.
-    """
+        read = Envelope.from_text(me.read(reply.id))
+        assert (read.recipient, read.in_reply_to, read.thread_length) == ("fx/me", first.id, 2)
 
-    for id in ["one", "two", f"{ARCHIVED_CONVOS}/old"]:
-        (mica.root / CONVOS_DIR / id).mkdir(parents=True)
+    def test_a_follow_up_to_your_own_message_goes_to_its_recipient(self, me: Mail, you: Mail) -> None:
+        first = me.send("fx/you", HELLO)
+        assert me.reply(first.id, None, HELLO).recipient == "fx/you"
 
-    mica.microbox.set_recipient(recipient)
+    def test_a_reply_to_a_copy_goes_to_the_sender(self, me: Mail, you: Mail, them: Mail) -> None:
+        first = me.send("fx/you", replace(HELLO, cc=("fx/them",)))
+        assert them.reply(first.id, None, HELLO).recipient == "fx/me"
 
-    for name, to_conversation in [("1-to-one", "one"), ("2-to-two", "two"), ("3-to-old", "old"), ("4-to-gone", "gone"), ("5-to-none", None)]:
-        header = f"to-conversation: {to_conversation}\n" if to_conversation else ""
-        text   = envelope_text("macs", "mica").replace("---\n\n", f"{header}---\n\n")
-        (mica.microbox.inbox / f"{name}.md").write_text(text, encoding="utf-8")
+    def test_to_overrides_the_recipient(self, me: Mail, you: Mail, them: Mail) -> None:
+        first = me.send("fx/you", HELLO)
+        assert you.reply(first.id, "fx/them", HELLO).recipient == "fx/them"
 
-    (mica.microbox.inbox / "6-unreadable.md").write_bytes(b"\xff")
+    @pytest.mark.parametrize("to", ["../x", "FX/Them", "fx//them"])
+    def test_an_invalid_to_is_refused(self, me: Mail, you: Mail, them: Mail, to: str) -> None:
+        first = me.send("fx/you", HELLO)
 
+        with pytest.raises(MailError, match="not a valid address"):
+            you.reply(first.id, to, HELLO)
 
-EVERYTHING = ["1-to-one.md", "2-to-two.md", "3-to-old.md", "4-to-gone.md", "5-to-none.md", "6-unreadable.md"]
+    def test_a_header_value_with_one_quote_or_unlike_quotes_is_kept(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", replace(HELLO, headers=(("why", '"a'), ("how", "'b\""))))
+        text = you.read(sent.id)
+        assert re.search(r'^why: +"a$', text, re.MULTILINE)
+        assert re.search(r"^how: +'b\"$", text, re.MULTILINE)
 
+    def test_the_thread_stops_at_the_limit(self, me: Mail, you: Mail) -> None:
+        limited = replace(you, settings=replace(you.settings, thread_limit=2))
+        first   = me.send("fx/you", HELLO)
+        second  = limited.reply(first.id, None, HELLO)
+        third   = me.reply(second.id, None, HELLO)
 
-def test_check_without_a_conversation_lists_everything(mica: Space, mail: Mail) -> None:
-    routed(mica)
-    assert mail.check() == EVERYTHING
+        with pytest.raises(MailError, match="past the limit of 2"):
+            limited.reply(third.id, None, HELLO)
 
+    def test_an_input_file_older_than_the_message_is_refused_unless_forced(self, me: Mail, you: Mail, tmp_path: Path) -> None:
+        first = me.send("fx/you", HELLO)
+        (old := tmp_path / "reply.md").write_text("old", encoding="utf-8")
+        os.utime(old, (0, 0))
 
-def test_check_lists_only_the_conversation_own_mail(mica: Space) -> None:
-    routed(mica)
-    assert Mail.from_root(mica.root, "one").check() == ["1-to-one.md"]
-    assert Mail.from_root(mica.root, "two").check() == ["2-to-two.md", "3-to-old.md", "4-to-gone.md", "5-to-none.md", "6-unreadable.md"]
+        with pytest.raises(MailError, match="probably an old reply"):
+            you.reply(first.id, None, HELLO, input=old)
 
+        assert you.reply(first.id, None, HELLO, input=old, force=True).recipient == "fx/me"
 
-def test_check_counts_what_it_leaves_out_for_each_conversation(mica: Space) -> None:
-    routed(mica)
-    (mica.root / CONVOS_DIR / "three").mkdir()
+    def test_a_new_input_file_is_fine(self, me: Mail, you: Mail, tmp_path: Path) -> None:
+        first = me.send("fx/you", HELLO)
+        (new := tmp_path / "reply.md").write_text("new", encoding="utf-8")
+        assert you.reply(first.id, None, HELLO, input=new).recipient == "fx/me"
 
-    assert Mail.from_root(mica.root, "one").inbox() == Inbox(["1-to-one.md"], {"two": 5}, "two")
-    assert Mail.from_root(mica.root, "two").inbox() == Inbox(["2-to-two.md", "3-to-old.md", "4-to-gone.md", "5-to-none.md", "6-unreadable.md"], {"one": 1}, "two")
-    assert Mail.from_root(mica.root, "three").inbox().elsewhere == {"one": 1, "two": 5}
+    def test_an_unknown_created_skips_the_age_check(self, me: Mail, you: Mail, tmp_path: Path) -> None:
+        (you.mailbox.inbox / "x-1.md").write_text(message_text({"from": "fx/me", "to": "fx/you", "created": "yesterday"}, "hi"), encoding="utf-8")
+        (old := tmp_path / "reply.md").write_text("old", encoding="utf-8")
+        os.utime(old, (0, 0))
 
+        assert you.reply("x-1", None, HELLO, input=old).recipient == "fx/me"
 
-def test_check_leaves_nothing_out_without_a_conversation_or_with_everything(mica: Space) -> None:
-    routed(mica)
-    assert Mail.from_root(mica.root).inbox() == Inbox(EVERYTHING)
-    assert Mail.from_root(mica.root, "one").inbox(everything=True) == Inbox(EVERYTHING)
+    def test_a_created_without_an_offset_is_taken_as_utc(self, me: Mail, you: Mail, tmp_path: Path) -> None:
+        (you.mailbox.inbox / "x-1.md").write_text(message_text({"from": "fx/me", "to": "fx/you", "created": "2999-01-01T00:00:00"}, "hi"), encoding="utf-8")
+        (new := tmp_path / "reply.md").write_text("new", encoding="utf-8")
 
+        with pytest.raises(MailError, match="probably an old reply"):
+            you.reply("x-1", None, HELLO, input=new)
 
-def test_the_note_names_each_conversation_and_the_recipient() -> None:
-    assert Inbox(["a.md"]).note() is None
-    assert Inbox([], {"old": 1}, "old").note() == "1 more message in the inbox is for another conversation, so not listed: 1 for old (this microbox's recipient); it is another agent's to handle, not yours (`fx-macromail check --all` lists it)"
-    assert Inbox([], {"a": 2, "b": 1}, "b").note() == "3 more messages in the inbox are for another conversation, so not listed: 2 for a, 1 for b (this microbox's recipient); they are other agents' to handle, not yours (`fx-macromail check --all` lists them)"
+    def test_an_unreadable_original_is_refused(self, you: Mail) -> None:
+        (you.mailbox.inbox / "x-1.md").write_text("no envelope", encoding="utf-8")
 
+        with pytest.raises(MailError, match="x-1 can't be read"):
+            you.reply("x-1", None, HELLO)
 
-def test_check_everything_ignores_the_conversation(mica: Space) -> None:
-    routed(mica)
-    assert Mail.from_root(mica.root, "one").check(everything=True) == EVERYTHING
 
+class TestCheckAndRead:
+    def test_check_lists_oldest_first_with_no_reply_needed_last(self, me: Mail, you: Mail) -> None:
+        quiet = me.send("fx/you", replace(HELLO, no_reply_needed=True))
+        (you.mailbox.inbox / "00000000T000000Z-0000.md").write_text("unreadable", encoding="utf-8")
+        loud  = me.send("fx/you", replace(HELLO, priority=Priority.CRITICAL))
 
-@pytest.mark.parametrize("recipient", [None, "old", "gone"])
-def test_without_a_live_recipient_unrouted_mail_is_everyone_s(mica: Space, recipient: str | None) -> None:
-    routed(mica, recipient)
-    assert Mail.from_root(mica.root, "one").check() == ["1-to-one.md", "3-to-old.md", "4-to-gone.md", "5-to-none.md", "6-unreadable.md"]
+        listed = you.check()
 
+        assert [item.id for item in listed] == ["00000000T000000Z-0000", loud.id, quiet.id]
+        assert [item.marks for item in listed] == ["", "[critical]", "[no reply needed]"]
+        assert listed[0].envelope is None
 
-def test_a_broken_local_config_nominates_no_recipient(mica: Space) -> None:
-    routed(mica)
-    write_config(mica, "[mail]\nrecipient = 7\n", local=True)
-    assert Mail.from_root(mica.root, "one").check() == ["1-to-one.md", "3-to-old.md", "4-to-gone.md", "5-to-none.md", "6-unreadable.md"]
+    def test_read_finds_a_message_in_the_inbox_archive_or_sent(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", HELLO)
+        you.archive([sent.id])
 
+        assert "# Hello" in you.read(sent.id)
+        assert "# Hello" in me.read(sent.id)
 
-def test_a_conversation_outside_a_microspace_sees_everything(mica: Space) -> None:
-    for name in ["a.md", "b.md"]:
-        (mica.microbox.inbox / name).write_text(envelope_text("macs", "mica"), encoding="utf-8")
+    @pytest.mark.parametrize("id", ["../x", "a/b", ".hidden", ""])
+    def test_an_id_that_is_a_path_is_refused(self, me: Mail, id: str) -> None:
+        with pytest.raises(MailError, match="is not a message id"):
+            me.read(id)
 
-    assert Mail.from_root(mica.root, "one").check() == ["a.md", "b.md"]
+    def test_a_missing_message_is_named(self, me: Mail) -> None:
+        with pytest.raises(MailError, match="no message x-1 in your inbox, archive or sent/"):
+            me.read("x-1")
 
 
-def test_read_returns_the_message_as_it_stands(mica: Space, mail: Mail) -> None:
-    text = envelope_text("macs", "mica")
-    (mica.microbox.inbox / ID).write_text(text, encoding="utf-8")
-    assert mail.read(ID) == text
+class TestKeep:
+    def test_it_marks_a_message_kept_once(self, me: Mail, you: Mail, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.INFO)
+        sent = me.send("fx/you", HELLO)
 
+        you.keep([sent.id])
+        you.keep([sent.id])
 
-def test_read_falls_back_to_the_archive(mica: Space, mail: Mail) -> None:
-    (mica.microbox.archive / ID).write_text("archived\n", encoding="utf-8")
-    assert mail.read(ID) == "archived\n"
+        assert Envelope.from_text(you.read(sent.id)).kept
+        assert you.read(sent.id).count("kept: true") == 1
+        assert f"kept {sent.id} in fx/you" in caplog.text
 
+    def test_a_message_not_in_the_inbox_is_refused_before_any_is_kept(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", HELLO)
 
-def test_read_prefers_the_inbox(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox   / ID).write_text("inbox\n",   encoding="utf-8")
-    (mica.microbox.archive / ID).write_text("archive\n", encoding="utf-8")
-    assert mail.read(ID) == "inbox\n"
+        with pytest.raises(MailError, match="no message x-1 in your inbox"):
+            you.keep([sent.id, "x-1"])
 
+        assert not Envelope.from_text(you.read(sent.id)).kept
 
-def test_read_an_unknown_message(mail: Mail) -> None:
-    with pytest.raises(MailError, match=f"there is no {ID} in the inbox or the archive"):
-        mail.read(ID)
+    def test_an_unreadable_message_cant_be_kept(self, you: Mail) -> None:
+        (you.mailbox.inbox / "x-1.md").write_text("no envelope", encoding="utf-8")
 
+        with pytest.raises(MailError, match="x-1 can't be kept"):
+            you.keep(["x-1"])
 
-def test_read_refuses_a_message_that_is_not_utf8(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox / ID).write_bytes(b"\xff\xfe")
+    def test_an_unreadable_message_stops_the_keep_before_any_is_kept(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", HELLO)
+        (you.mailbox.inbox / "x-1.md").write_text("no envelope", encoding="utf-8")
 
-    with pytest.raises(MailError, match="is not UTF-8"):
-        mail.read(ID)
+        with pytest.raises(MailError, match="x-1 can't be kept"):
+            you.keep([sent.id, "x-1"])
 
+        assert not Envelope.from_text(you.read(sent.id)).kept
 
-def test_archive_moves_the_message(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox / ID).write_text("Hello.\n", encoding="utf-8")
 
-    assert mail.archive(ID) == mica.microbox.archive / ID
-    assert mica.names(mica.microbox.inbox) == []
-    assert (mica.microbox.archive / ID).read_text(encoding="utf-8") == "Hello.\n"
+class TestArchive:
+    def test_it_moves_the_message_to_the_archive(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", HELLO)
 
+        assert you.archive([sent.id]) == []
+        assert names(you.mailbox.inbox) == []
+        assert names(you.mailbox.archive) == [f"{sent.id}.md"]
 
-def test_archive_finishes_an_interrupted_archive(mica: Space, mail: Mail) -> None:
-    for folder in (mica.microbox.inbox, mica.microbox.archive):
-        (folder / ID).write_text("Hello.\n", encoding="utf-8")
+    def test_an_identical_or_only_kept_copy_already_there_just_drops_the_inbox_one(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", HELLO)
+        (you.mailbox.archive / f"{sent.id}.md").write_text(you.read(sent.id), encoding="utf-8")
+        you.keep([sent.id])
 
-    mail.archive(ID)
-    assert mica.names(mica.microbox.inbox) == []
+        assert you.archive([sent.id]) == []
+        assert names(you.mailbox.archive) == [f"{sent.id}.md"]
+        assert names(you.mailbox.inbox) == []
 
+    def test_a_different_one_is_filed_under_a_clash_name(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", HELLO)
+        (you.mailbox.archive / f"{sent.id}.md").write_text("other", encoding="utf-8")
+        (you.mailbox.archive / f"{sent.id}.clash-1.md").write_text("other", encoding="utf-8")
 
-CLASH_1 = ID.removesuffix(".md") + ".clash-1.md"
-CLASH_2 = ID.removesuffix(".md") + ".clash-2.md"
+        assert you.archive([sent.id]) == [f"{sent.id} was already in the archive, different, so it is filed as {sent.id}.clash-2.md"]
+        assert names(you.mailbox.inbox) == []
 
+    def test_a_missing_archive_folder_is_made(self, me: Mail, you: Mail) -> None:
+        sent = me.send("fx/you", HELLO)
+        you.mailbox.archive.rmdir()
 
-def test_archive_keeps_a_different_message_under_a_new_name(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox   / ID).write_text("new\n", encoding="utf-8")
-    (mica.microbox.archive / ID).write_text("old\n", encoding="utf-8")
+        you.archive([sent.id])
 
-    assert mail.archive(ID) == mica.microbox.archive / CLASH_1
-    assert mica.names(mica.microbox.inbox) == []
-    assert (mica.microbox.archive / ID).read_text(encoding="utf-8") == "old\n"
-    assert (mica.microbox.archive / CLASH_1).read_text(encoding="utf-8") == "new\n"
+        assert names(you.mailbox.archive) == [f"{sent.id}.md"]
 
 
-def test_archive_drops_an_inbox_copy_that_differs_only_by_the_kept_line(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox   / ID).write_text("---\nsubject: x\nkept: true\n---\nBody.\n", encoding="utf-8")
-    (mica.microbox.archive / ID).write_text("---\nsubject: x\n---\nBody.\n", encoding="utf-8")
+class TestParts:
+    def test_a_header_is_split_at_the_first_equals(self) -> None:
+        assert parse_header("why=a=b") == ("why", "a=b")
 
-    assert mail.archive(ID) == mica.microbox.archive / ID
-    assert mica.names(mica.microbox.inbox) == []
-    assert mica.names(mica.microbox.archive) == [ID]
-    assert (mica.microbox.archive / ID).read_text(encoding="utf-8") == "---\nsubject: x\n---\nBody.\n"
+    def test_a_header_without_equals_is_refused(self) -> None:
+        with pytest.raises(MailError, match="is not KEY=VALUE"):
+            parse_header("why")
 
-
-def test_archive_uses_the_next_free_clash_name_and_overwrites_nothing(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox   / ID).write_text("new\n", encoding="utf-8")
-    (mica.microbox.archive / ID).write_text("old\n", encoding="utf-8")
-    (mica.microbox.archive / CLASH_1).write_text("older\n", encoding="utf-8")
-
-    assert mail.archive(ID) == mica.microbox.archive / CLASH_2
-    assert (mica.microbox.archive / ID).read_text(encoding="utf-8") == "old\n"
-    assert (mica.microbox.archive / CLASH_1).read_text(encoding="utf-8") == "older\n"
-    assert (mica.microbox.archive / CLASH_2).read_text(encoding="utf-8") == "new\n"
-
-
-def test_archive_reuses_a_clash_copy_that_is_identical(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox   / ID).write_text("new\n", encoding="utf-8")
-    (mica.microbox.archive / ID).write_text("old\n", encoding="utf-8")
-    (mica.microbox.archive / CLASH_1).write_text("new\n", encoding="utf-8")
-
-    assert mail.archive(ID) == mica.microbox.archive / CLASH_1
-    assert mica.names(mica.microbox.inbox) == []
-    assert mica.names(mica.microbox.archive) == sorted([ID, CLASH_1])
-
-
-def test_archive_an_unknown_message(mail: Mail) -> None:
-    with pytest.raises(MailError, match=f"there is no {ID} in the inbox$"):
-        mail.archive(ID)
-
-
-def test_archive_says_when_a_message_is_already_archived(mica: Space, mail: Mail) -> None:
-    (mica.microbox.archive / ID).write_text("Hello.\n", encoding="utf-8")
-
-    with pytest.raises(MailError, match=r"in the inbox \(it is already archived\)"):
-        mail.archive(ID)
-
-
-@pytest.mark.parametrize(("text", "id"), [("20261103091422-mica-macs", ID), (ID, ID)])
-def test_a_message_id_may_leave_out_its_suffix(text: str, id: str) -> None:
-    assert message_id(text) == id
-
-
-@pytest.mark.parametrize("text", ["", ".md", ".hidden", "../inbox/x", "inbox/x.md"])
-def test_a_message_id_is_a_plain_file_name(text: str) -> None:
-    with pytest.raises(MailError, match="not a message id"):
-        message_id(text)
-
-
-def test_a_sent_message_is_one_the_mover_accepts(spaces: Spaces, mica: Space, mail: Mail) -> None:
-    macs  = spaces.new("macs", "macs")
-    sent  = mica.microbox.outbox / mail.send("macs", "Hello.\n", now=NOW)
-    boxes = [Box.from_path(mica.root), Box.from_path(macs.root)]
-
-    for box in boxes:
-        box.load()
-
-    result = deliver(sent, boxes[0], boxes)
-
-    assert result.to_path == macs.microbox.inbox / ID
-    assert Mail.from_root(macs.root).check() == [ID]
-
-
-ORIGINAL = "20261103085001-macs-mica.md"
-
-
-def receive(mica: Space, *, thread_length: int | None = None, name: str = ORIGINAL, folder: str = "inbox") -> None:
-    extra = f"thread-length: {thread_length}\n" if thread_length else ""
-    text  = f"---\nfrom: macs\nto: mica\ncreated: 2026-11-03 08:50:01+00:00\n{extra}---\n\n# Please summarise the backlog\n"
-    (getattr(mica.microbox, folder) / name).write_text(text, encoding="utf-8")
-
-
-def test_a_reply_goes_to_the_original_sender_and_names_the_original(mica: Space, mail: Mail) -> None:
-    receive(mica)
-
-    assert mail.reply(ORIGINAL, "# Backlog summary\n", now=NOW) == ID
-    assert (mica.microbox.outbox / ID).read_text(encoding="utf-8") == (
-        "---\n"
-        "from:          mica\n"
-        "to:            macs\n"
-        "created:       2026-11-03 09:14:22+00:00\n"
-        f"in-reply-to:   {ORIGINAL}\n"
-        "thread-length: 2\n"
-        "---\n\n# Backlog summary\n"
-    )
-
-
-def test_a_reply_to_an_archived_message(mica: Space, mail: Mail) -> None:
-    receive(mica, folder="archive")
-    assert mail.reply(ORIGINAL, "# Later\n", now=NOW) == ID
-
-
-def test_each_reply_is_one_further_along_the_thread(mica: Space, mail: Mail) -> None:
-    receive(mica, thread_length=4)
-    mail.reply(ORIGINAL, "# Next\n", now=NOW)
-    assert Envelope.from_text((mica.microbox.outbox / ID).read_text(encoding="utf-8")).thread_length == 5
-
-
-def test_a_thread_may_reach_the_cap(mica: Space, mail: Mail) -> None:
-    receive(mica, thread_length=MAX_THREAD_LENGTH - 1)
-    mail.reply(ORIGINAL, "# The last word\n", now=NOW)
-    assert Envelope.from_text((mica.microbox.outbox / ID).read_text(encoding="utf-8")).thread_length == MAX_THREAD_LENGTH
-
-
-def test_a_thread_stops_at_the_cap(mica: Space, mail: Mail) -> None:
-    receive(mica, thread_length=MAX_THREAD_LENGTH)
-
-    with pytest.raises(MailError, match=f"has reached {MAX_THREAD_LENGTH} messages: ask the human before going on"):
-        mail.reply(ORIGINAL, "# One more\n", now=NOW)
-
-    assert mica.names(mica.microbox.outbox) == []
-
-
-def test_a_reply_to_an_unknown_message(mail: Mail) -> None:
-    with pytest.raises(MailError, match=f"there is no {ORIGINAL} in the inbox or the archive"):
-        mail.reply(ORIGINAL, "# Hi\n", now=NOW)
-
-
-def test_a_reply_to_a_message_without_an_envelope(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox / ORIGINAL).write_text("no front matter\n", encoding="utf-8")
-
-    with pytest.raises(MailError, match=f"cannot reply to {ORIGINAL}: no front matter"):
-        mail.reply(ORIGINAL, "# Hi\n", now=NOW)
-
-
-@pytest.mark.parametrize(("folder", "envelope"), [("inbox", "from: Macs Two\nto: mica"), ("archive", "from: mica\nto: ../../evil")])
-def test_a_reply_refuses_a_recipient_that_is_not_an_address(mica: Space, mail: Mail, folder: str, envelope: str) -> None:
-    (getattr(mica.microbox, folder) / ORIGINAL).write_text(f"---\n{envelope}\ncreated: c\n---\n\n# Hi\n", encoding="utf-8")
-
-    with pytest.raises(MailError, match="cannot send to .*: an address is lowercase letters and digits only"):
-        mail.reply(ORIGINAL, "# Re\n", now=NOW)
-
-    assert mica.names(mica.microbox.outbox) == []
-
-
-def test_a_reply_to_your_own_sent_message_follows_it_up_to_its_recipient(mica: Space, mail: Mail) -> None:
-    (mica.microbox.archive / "20261103080000-mica-macs.md").write_text(message_text("mica", "macs", NOW, "# Sent\n"), encoding="utf-8")
-    assert mail.reply("20261103080000-mica-macs.md", "# Follow-up\n", now=NOW) == ID
-
-
-def test_message_text_aligns_a_reply_at_its_longest_key() -> None:
-    text = message_text("mica", "macs", NOW.replace(microsecond=0), "Hi.\n", Reply(ORIGINAL, 2))
-    assert text.splitlines()[1:6] == ["from:          mica", "to:            macs", "created:       2026-11-03 09:14:22+00:00", f"in-reply-to:   {ORIGINAL}", "thread-length: 2"]
-
-
-CONVERSATION = "2026-11-06-130102+1100"
-REQUESTER    = "2026-11-05-091500+1100"
-STAMPED      = "2026-11-07-212931+1100"
-
-
-def test_send_records_the_sending_conversation(mica: Space) -> None:
-    Mail.from_root(mica.root, CONVERSATION).send("macs", "# Hello\n", now=NOW)
-    assert (mica.microbox.outbox / ID).read_text(encoding="utf-8") == (
-        "---\n"
-        "from:              mica\n"
-        "to:                macs\n"
-        "created:           2026-11-03 09:14:22+00:00\n"
-        f"from-conversation: {CONVERSATION}\n"
-        "---\n\n# Hello\n"
-    )
-
-
-def test_send_without_a_conversation_leaves_it_out(mica: Space, mail: Mail) -> None:
-    mail.send("macs", "# Hello\n", now=NOW)
-    assert "conversation" not in (mica.microbox.outbox / ID).read_text(encoding="utf-8")
-
-
-def test_a_reply_goes_to_the_conversation_that_sent_the_request(mica: Space) -> None:
-    text = f"---\nfrom: macs\nto: mica\ncreated: 2026-11-03 08:50:01+00:00\nfrom-conversation: {REQUESTER}\n---\n\n# Please\n"
-    (mica.microbox.inbox / ORIGINAL).write_text(text, encoding="utf-8")
-
-    Mail.from_root(mica.root, CONVERSATION).reply(ORIGINAL, "# Done\n", now=NOW)
-    envelope = Envelope.from_text((mica.microbox.outbox / ID).read_text(encoding="utf-8"))
-    assert (envelope.from_conversation, envelope.to_conversation) == (CONVERSATION, REQUESTER)
-
-
-def test_envelopes_carry_conversations_by_stamp(mica: Space) -> None:
-    text = f"---\nfrom: macs\nto: mica\ncreated: 2026-11-03 08:50:01+00:00\nfrom-conversation: {REQUESTER}-dev-claude\n---\n\n# Please\n"
-    (mica.microbox.inbox / ORIGINAL).write_text(text, encoding="utf-8")
-
-    Mail.from_root(mica.root, f"{CONVERSATION}-microprotocol").reply(ORIGINAL, "# Done\n", now=NOW)
-    envelope = Envelope.from_text((mica.microbox.outbox / ID).read_text(encoding="utf-8"))
-    assert (envelope.from_conversation, envelope.to_conversation) == (CONVERSATION, REQUESTER)
-
-
-@pytest.mark.parametrize("to_conversation", [STAMPED, f"{STAMPED}-dev-claude", f"{STAMPED}-renamed"])
-@pytest.mark.parametrize("recipient",       [STAMPED, f"{STAMPED}-dev-claude", "two"])
-def test_check_reaches_a_renamed_conversation_by_its_stamp(mica: Space, to_conversation: str, recipient: str) -> None:
-    for id in [f"{STAMPED}-renamed", "two"]:
-        (mica.root / CONVOS_DIR / id).mkdir(parents=True)
-
-    mica.microbox.set_recipient(recipient, nominated=True)
-    (mica.microbox.inbox / "1-reply.md").write_text(envelope_text("macs", "mica").replace("---\n\n", f"to-conversation: {to_conversation}\n---\n\n"), encoding="utf-8")
-    (mica.microbox.inbox / "2-new.md").write_text(envelope_text("macs", "mica"), encoding="utf-8")
-
-    renamed = Mail.from_root(mica.root, f"{STAMPED}-renamed").inbox()
-    assert renamed.listed == (["1-reply.md", "2-new.md"] if recipient != "two" else ["1-reply.md"])
-    assert Mail.from_root(mica.root, "two").check() == ([] if recipient != "two" else ["2-new.md"])
-    assert renamed.recipient == (STAMPED if recipient != "two" else "two")
-
-
-def test_a_reply_to_a_request_from_no_conversation_has_no_to_conversation(mica: Space, mail: Mail) -> None:
-    receive(mica)
-    mail.reply(ORIGINAL, "# Done\n", now=NOW)
-    assert "conversation" not in (mica.microbox.outbox / ID).read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize("requester", ["has space", ".hidden", "a/b", "back\\slash"])
-def test_a_reply_drops_a_conversation_id_that_is_not_one(mica: Space, mail: Mail, requester: str) -> None:
-    text = f"---\nfrom: macs\nto: mica\ncreated: c\nfrom-conversation: {requester}\n---\n\n# Please\n"
-    (mica.microbox.inbox / ORIGINAL).write_text(text, encoding="utf-8")
-
-    mail.reply(ORIGINAL, "# Done\n", now=NOW)
-    assert Envelope.from_text((mica.microbox.outbox / ID).read_text(encoding="utf-8")).to_conversation is None
-
-
-def test_a_follow_up_goes_to_the_conversation_the_original_went_to(mica: Space) -> None:
-    original = "20261103080000-mica-macs.md"
-    text     = message_text("mica", "macs", NOW, "# Sent\n", Reply("20261103070000-macs-mica.md", 2, REQUESTER), CONVERSATION)
-    (mica.microbox.archive / original).write_text(text, encoding="utf-8")
-
-    Mail.from_root(mica.root, CONVERSATION).reply(original, "# Follow-up\n", now=NOW)
-    envelope = Envelope.from_text((mica.microbox.outbox / ID).read_text(encoding="utf-8"))
-    assert (envelope.recipient, envelope.from_conversation, envelope.to_conversation) == ("macs", CONVERSATION, REQUESTER)
-
-
-def test_message_text_puts_the_conversations_with_their_message_and_reply() -> None:
-    text = message_text("mica", "macs", NOW.replace(microsecond=0), "Hi.\n", Reply(ORIGINAL, 2, REQUESTER), CONVERSATION)
-    assert text.splitlines()[1:8] == [
-        "from:              mica",
-        "to:                macs",
-        "created:           2026-11-03 09:14:22+00:00",
-        f"from-conversation: {CONVERSATION}",
-        f"in-reply-to:       {ORIGINAL}",
-        "thread-length:     2",
-        f"to-conversation:   {REQUESTER}",
-    ]
-
-
-def sent_envelopes(mica: Space) -> dict[str, Envelope]:
-    return {name: Envelope.from_text((mica.microbox.outbox / name).read_text(encoding="utf-8")) for name in mica.names(mica.microbox.outbox)}
-
-
-COPY = "---\nfrom: macs\nto: mica\ncopy-of: mama\ncreated: x\n---\n\n# Hi\n"
-
-
-def test_send_copies_the_coordinator(mica: Space) -> None:
-    mail = Mail.from_root(mica.root, coordinator="arch")
-    assert mail.send("macs", "Hello.\n", now=NOW) == ID
-
-    sent = sent_envelopes(mica)
-    assert list(sent) == ["20261103091422-mica-arch.md", ID]
-    assert sent[ID].cc == ("arch",) and sent[ID].copy_of is None
-    assert sent["20261103091422-mica-arch.md"].copy_of == "macs"
-    assert sent["20261103091422-mica-arch.md"].cc == ("arch",)
-    assert mail.copied_to(ID) == ("arch",)
-
-
-def test_send_takes_explicit_copies_once_each_and_never_the_parties(mica: Space) -> None:
-    mail = Mail.from_root(mica.root, coordinator="arch")
-    mail.send("macs", "Hello.\n", now=NOW, cc=["mama", "mama", "macs", "mica", "arch"])
-
-    assert sorted(sent_envelopes(mica)) == ["20261103091422-mica-arch.md", ID, "20261103091422-mica-mama.md"]
-    assert sent_envelopes(mica)[ID].cc == ("mama", "arch")
-
-
-@pytest.mark.parametrize(("sender", "to"), [("arch", "macs"), ("mica", "arch")])
-def test_the_coordinator_is_not_copied_on_its_own_mail(spaces: Spaces, sender: str, to: str) -> None:
-    space = spaces.new(sender, sender)
-    Mail.from_root(space.root, coordinator="arch").send(to, "Hello.\n", now=NOW)
-
-    assert next(iter(sent_envelopes(space).values())).cc == ()
-    assert len(sent_envelopes(space)) == 1
-
-
-def test_a_bad_copy_address_is_refused(mica: Space) -> None:
-    with pytest.raises(MailError, match="cannot copy to 'No Good'"):
-        Mail.from_root(mica.root).send("macs", "Hello.\n", now=NOW, cc=["No Good"])
-
-    assert mica.names(mica.microbox.outbox) == []
-
-
-def test_a_reply_is_copied_and_keeps_the_thread(mica: Space) -> None:
-    receive(mica)
-    Mail.from_root(mica.root, coordinator="arch").reply(ORIGINAL, "# Done\n", now=NOW)
-
-    sent = sent_envelopes(mica)
-    assert sent[ID].cc == ("arch",)
-    assert (sent["20261103091422-mica-arch.md"].in_reply_to, sent["20261103091422-mica-arch.md"].thread_length) == (ORIGINAL, 2)
-
-
-def test_a_reply_to_a_copy_goes_to_its_sender_unless_given_an_address(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox / ORIGINAL).write_text(COPY, encoding="utf-8")
-
-    assert mail.reply(ORIGINAL, "# Noted\n", now=NOW) == ID
-    assert mail.reply(ORIGINAL, "# Noted\n", now=NOW, address="mama") == "20261103091422-mica-mama.md"
-
-
-def test_check_lists_copies_apart_and_read_knows_them(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox / "1-macs-mama.md").write_text(COPY, encoding="utf-8")
-    (mica.microbox.inbox / "2-macs-mica.md").write_text(COPY.replace("copy-of: mama\n", ""), encoding="utf-8")
-    (mica.microbox.inbox / "3-bad.md").write_text("no front matter", encoding="utf-8")
-
-    inbox = mail.inbox()
-    assert (inbox.listed, inbox.no_reply) == (["2-macs-mica.md", "3-bad.md"], ["1-macs-mama.md"])
-    assert (mail.copy_of("1-macs-mama.md"), mail.copy_of("2-macs-mica.md"), mail.copy_of("3-bad.md")) == ("mama", None, None)
-    assert mail.copied_to("nothing.md") == ()
-
-
-def test_with_package_path_ids_each_conversation_sees_only_its_own_mail(mica: Space, monkeypatch: pytest.MonkeyPatch) -> None:
-    items = [{"id": f"{stamp}.agent", "stamp": stamp, "slug": None, "short": stamp} for stamp in (CONVERSATION, REQUESTER)]
-    monkeypatch.setattr(routing, "ask_mica", lambda root: json.dumps(items))
-
-    for name, to in (("1-macs-mica.md", CONVERSATION), ("2-macs-mica.md", REQUESTER)):
-        (mica.microbox.inbox / name).write_text(f"---\nfrom: macs\nto: mica\ncreated: 2026-11-03 08:50:01+00:00\nto-conversation: {to}\n---\n\n# Hi\n", encoding="utf-8")
-
-    mail = Mail.from_root(mica.root, CONVERSATION)
-    assert mail.inbox().listed == ["1-macs-mica.md"]
-    assert mail.other_owner("2-macs-mica.md") == REQUESTER
-    assert mail.other_owner("1-macs-mica.md") is None
-
-
-def test_only_copies_are_not_the_empty_inbox() -> None:
-    assert Inbox([], no_reply=["1.md"]).none_line("mica") == "No mail for mica that needs a reply: only mail that needs no reply."
-
-
-def test_with_a_conversation_the_copies_are_listed_apart_too(mica: Space) -> None:
-    mail = Mail.from_root(mica.root, "20261103000000-one")
-    (mica.microbox.inbox / "1-macs-mama.md").write_text(COPY, encoding="utf-8")
-
-    assert mail.inbox().no_reply == ["1-macs-mama.md"]
-
-
-def test_a_message_to_a_conversation_records_its_stamp(mica: Space) -> None:
-    Mail.from_root(mica.root, CONVERSATION).send("macs", "# Hi\n", now=NOW, to_conversation=f"{REQUESTER}-dev-claude")
-
-    envelope = Envelope.from_text((mica.microbox.outbox / ID).read_text(encoding="utf-8"))
-    assert (envelope.recipient, envelope.from_conversation, envelope.to_conversation) == ("macs", CONVERSATION, REQUESTER)
-
-
-def test_a_conversation_may_mail_another_of_its_own_microspace(mica: Space) -> None:
-    Mail.from_root(mica.root, CONVERSATION).send("mica", "# Hi\n", now=NOW, to_conversation=REQUESTER)
-
-    envelope = Envelope.from_text((mica.microbox.outbox / "20261103091422-mica-mica.md").read_text(encoding="utf-8"))
-    assert (envelope.sender, envelope.recipient, envelope.from_conversation, envelope.to_conversation) == ("mica", "mica", CONVERSATION, REQUESTER)
-
-
-def test_a_message_to_its_own_address_without_a_conversation_is_still_refused(mica: Space) -> None:
-    with pytest.raises(MailError, match=r"unless it is to a conversation of it \(mica/<conversation>\)"):
-        Mail.from_root(mica.root, CONVERSATION).send("mica", "# Hi\n", now=NOW)
-
-
-def test_the_coordinator_copy_of_a_message_to_a_conversation_is_for_no_conversation(mica: Space) -> None:
-    Mail.from_root(mica.root, CONVERSATION, "arch").send("macs", "# Hi\n", now=NOW, to_conversation=REQUESTER)
-
-    copy = Envelope.from_text((mica.microbox.outbox / "20261103091422-mica-arch.md").read_text(encoding="utf-8"))
-    assert (copy.copy_of, copy.to_conversation) == ("macs", None)
-
-
-def test_a_reply_to_a_message_from_another_conversation_of_its_own_microspace_goes_back_to_it(mica: Space) -> None:
-    text = f"---\nfrom: mica\nto: mica\ncreated: 2026-11-03 08:50:01+00:00\nfrom-conversation: {REQUESTER}\nto-conversation: {CONVERSATION}\n---\n\n# Please\n"
-    (mica.microbox.inbox / "20261103085001-mica-mica.md").write_text(text, encoding="utf-8")
-
-    Mail.from_root(mica.root, CONVERSATION).reply("20261103085001-mica-mica.md", "# Done\n", now=NOW)
-
-    envelope = Envelope.from_text((mica.microbox.outbox / "20261103091422-mica-mica.md").read_text(encoding="utf-8"))
-    assert (envelope.recipient, envelope.from_conversation, envelope.to_conversation) == ("mica", CONVERSATION, REQUESTER)
-
-
-def test_a_reply_to_its_own_microspace_from_no_conversation_is_refused(mica: Space) -> None:
-    (mica.microbox.inbox / "x-mica-mica.md").write_text("---\nfrom: mica\nto: mica\ncreated: 2026-11-03 08:50:01+00:00\n---\n\n# Note\n", encoding="utf-8")
-
-    with pytest.raises(MailError, match="is this microbox's own address"):
-        Mail.from_root(mica.root, CONVERSATION).reply("x-mica-mica.md", "# Done\n", now=NOW)
-
-
-def _agents(mica: Space) -> None:
-    (mica.root / CONVOS_DIR / CONVERSATION).mkdir(parents=True)
-    (mica.root / CONVOS_DIR / f"{REQUESTER}-boss").mkdir()
-
-
-def test_send_names_both_agents_after_routing(mica: Space) -> None:
-    _agents(mica)
-    mail = Mail.from_root(mica.root, CONVERSATION, locate=lambda code: mica.root if code == "macs" else None)
-
-    mail.send("macs", "# Hello\n", now=NOW, to_conversation=CONVERSATION)
-    text = (mica.microbox.outbox / ID).read_text(encoding="utf-8")
-    assert "from-agent:        mica/130102\n" in text
-    assert "to-agent:          macs/130102\n" in text
-
-
-def test_to_agent_is_the_recipient_the_address_resolves_to(mica: Space) -> None:
-    _agents(mica)
-    mica.microbox.set_recipient(REQUESTER)
-    Mail.from_root(mica.root, locate=lambda code: mica.root).send("macs", "# Hello\n", now=NOW)
-    text = (mica.microbox.outbox / ID).read_text(encoding="utf-8")
-    assert "to-agent: macs/boss\n" in text
-    assert "from-agent" not in text
-
-
-@pytest.mark.parametrize("locate", [None, lambda code: None])
-def test_to_agent_is_left_out_when_nothing_resolves(mica: Space, locate: object) -> None:
-    _agents(mica)
-    Mail.from_root(mica.root, CONVERSATION, locate=locate).send("macs", "# Hello\n", now=NOW, to_conversation=CONVERSATION)  # type: ignore[arg-type]
-    text = (mica.microbox.outbox / ID).read_text(encoding="utf-8")
-    assert "to-agent" not in text
-    assert "from-agent" in text
-
-
-def test_the_envelope_reads_the_agents_and_old_mail_has_none() -> None:
-    envelope = Envelope.from_text("---\nfrom: a\nto: b\ncreated: c\nfrom-agent: a/x\nto-agent: b/y\n---\n\n# Hi\n")
-    assert (envelope.from_agent, envelope.to_agent) == ("a/x", "b/y")
-    old = Envelope.from_text("---\nfrom: a\nto: b\ncreated: c\n---\n\n# Hi\n")
-    assert (old.from_agent, old.to_agent) == (None, None)
-
-
-def test_a_listing_that_fails_leaves_the_agents_out(mica: Space, monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(root: object) -> str:
-        raise routing.ConvoError("MICA can't answer")
-
-    monkeypatch.setattr(routing, "ask_mica", broken)
-    Mail.from_root(mica.root, CONVERSATION).send("macs", "# Hello\n", now=NOW)
-    assert "agent" not in (mica.microbox.outbox / ID).read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize(("requester", "named"), [(REQUESTER, "macs/boss"), (STAMPED, "macs/130102")])
-def test_a_reply_names_the_agents_and_falls_back_to_the_recipient_when_the_conversation_is_gone(mica: Space, requester: str, named: str) -> None:
-    _agents(mica)
-    mica.microbox.set_recipient(CONVERSATION)
-    text = f"---\nfrom: macs\nto: mica\ncreated: 2026-11-03 08:50:01+00:00\nfrom-conversation: {requester}\n---\n\n# Please\n"
-    (mica.microbox.inbox / ORIGINAL).write_text(text, encoding="utf-8")
-    Mail.from_root(mica.root, CONVERSATION, locate=lambda code: mica.root).reply(ORIGINAL, "# Done\n", now=NOW)
-    sent = (mica.microbox.outbox / ID).read_text(encoding="utf-8")
-    assert "from-agent:" in sent
-    assert "to-agent:" in sent and named in sent
-
-
-def test_a_named_cc_is_a_copy_for_that_one_conversation(mica: Space) -> None:
-    _agents(mica)
-    Mail.from_root(mica.root, CONVERSATION, locate=lambda code: mica.root).send("macs", "# Hello\n", now=NOW, cc=["arch/boss"])
-
-    sent = sent_envelopes(mica)
-    copy = sent["20261103091422-mica-arch.md"]
-    assert copy.recipient == "arch" and copy.copy_of == "macs"
-    assert copy.to_conversation == REQUESTER and copy.to_agent == "arch/boss"
-    assert sent[ID].cc == ("arch/boss",)
-
-
-def test_a_named_cc_to_the_recipients_own_code_is_still_sent(mica: Space) -> None:
-    _agents(mica)
-    Mail.from_root(mica.root, CONVERSATION, locate=lambda code: mica.root).send("macs", "# Hello\n", now=NOW, cc=["macs/boss"])
-
-    assert sorted(sent_envelopes(mica)) == ["20261103091422-mica-macs-2.md", ID]
-
-
-def test_a_named_cc_that_names_no_conversation_is_refused(mica: Space) -> None:
-    _agents(mica)
-
-    with pytest.raises(MailError, match="cannot copy to arch/nobody"):
-        Mail.from_root(mica.root, CONVERSATION, locate=lambda code: mica.root).send("macs", "# Hello\n", now=NOW, cc=["arch/nobody"])
-
-    assert mica.names(mica.microbox.outbox) == []
-
-
-@pytest.mark.parametrize("locate", [None, lambda code: None])
-def test_a_named_cc_to_a_microspace_that_cannot_be_found_is_refused(mica: Space, locate: object) -> None:
-    with pytest.raises(MailError, match="can't be found"):
-        Mail.from_root(mica.root, locate=locate).send("macs", "# Hello\n", now=NOW, cc=["arch/boss"])  # type: ignore[arg-type]
-
-
-def test_a_cc_with_a_bad_conversation_name_is_refused(mica: Space) -> None:
-    with pytest.raises(MailError, match="cannot copy to 'arch/ x'"):
-        Mail.from_root(mica.root).send("macs", "# Hello\n", now=NOW, cc=["arch/ x"])
-
-
-def test_keep_marks_an_inbox_message_once(mica: Space, mail: Mail) -> None:
-    path = mica.microbox.inbox / ID
-    path.write_text(envelope_text("macs", "mica"), encoding="utf-8")
-
-    assert mail.kept_among([ID]) == []
-
-    mail.keep(ID)
-    mail.keep(ID)
-
-    assert path.read_text(encoding="utf-8").count("kept: true") == 1
-    assert Envelope.from_text(path.read_text(encoding="utf-8")).kept
-    assert mail.kept_among([ID]) == [ID]
-    assert mail.check() == [ID]
-    assert mica.names(mica.microbox.inbox) == [ID]
-
-
-def test_an_archive_waits_for_a_keep_and_so_nothing_is_left_in_the_inbox(mica: Space, mail: Mail, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = mica.microbox.inbox / ID
-    path.write_text(envelope_text("macs", "mica"), encoding="utf-8")
-    racer = threading.Thread(target=mail.archive, args=(ID,))
-    waited: list[bool] = []
-    real = replace_whole
-
-    def write_while_an_archive_tries(data: bytes, target: Path) -> None:
-        racer.start()
-        racer.join(0.3)
-        waited.append(racer.is_alive())
-        real(data, target)
-
-    monkeypatch.setattr(mail_module, "replace_whole", write_while_an_archive_tries)
-    mail.keep(ID)
-    racer.join(5)
-
-    assert waited == [True]
-    assert mica.names(mica.microbox.inbox) == []
-    assert Envelope.from_text((mica.microbox.archive / ID).read_text(encoding="utf-8")).kept
-
-
-def test_keep_and_archive_are_logged(mica: Space, mail: Mail, caplog: pytest.LogCaptureFixture) -> None:
-    (mica.microbox.inbox / ID).write_text(envelope_text("macs", "mica"), encoding="utf-8")
-
-    with caplog.at_level("INFO", logger="fx_macromail.mail"):
-        mail.keep(ID)
-        mail.archive(ID)
-
-    assert [record.getMessage() for record in caplog.records] == [f"kept {ID}", f"archived {ID} as {ID} (kept)"]
-
-
-def test_keep_refuses_what_is_not_in_the_inbox_or_has_no_envelope(mica: Space, mail: Mail) -> None:
-    (mica.microbox.inbox / "bad.md").write_text("no header\n", encoding="utf-8")
-
-    with pytest.raises(MailError, match="there is no nothing.md in the inbox"):
-        mail.keep("nothing.md")
-
-    with pytest.raises(MailError, match="cannot keep bad.md"):
-        mail.keep("bad.md")
+    def test_the_text_ends_in_one_newline(self) -> None:
+        assert message_text({"from": "a", "cc": None}, "hi\n\n") == "---\nfrom: a\n---\n\nhi\n"
