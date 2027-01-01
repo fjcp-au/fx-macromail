@@ -276,7 +276,7 @@ Message text...
 - **`--since`** counts only those created since WHEN
 - **Threads** are grouped by `in-reply-to`: the newest message's sender waits on its recipient, for as long as since it was sent
 - **Settled threads** (the newest archived by its recipient) are hidden unless `--all`
-- **Warnings:** a thread at or near its limit, an inbox message over a day old, a message that can't be read
+- **Warnings:** a thread at or near its limit (within 2 of it), an inbox message over a day old, a message that can't be read
 - **`--json`** for tools, **`--dot`** a Graphviz graph, **`--svg`** drawn with `dot` when it is installed
 - **`--match`** keeps only mail to or from the addresses it matches
 
@@ -293,11 +293,11 @@ Message text...
 - **`macromail doctor`** checks the post office and reports one line per finding (`ok:`, `warning:`, `error:`), changing nothing; exit 1 on any error
 - **What it checks:**
   - `config.toml` can be read and has every setting
-  - each mailbox has a valid `mailbox.toml`, and its folders exist and can be written
+  - each mailbox has a valid `mailbox.toml`, and its folders exist and can be listed and written
   - each alias points to a registered address that is not an alias itself
   - no folder in `mailboxes/` is a stray: neither a mailbox nor on the way to one, and no part is reserved
-  - no folder in `mailboxes/` is a symbolic link
-  - each presence file can be read
+  - no folder in `mailboxes/` is a symbolic link, nor any `mailbox.toml`
+  - each presence file is in the current format (an error, since the mail commands refuse to start on one that isn't); one that can't be opened is a warning
   - every message's envelope can be read
   - leftover part files from an interrupted write
   - the identity file in use, if any, names a registered address

@@ -224,7 +224,9 @@ How standalone fx-macromail works inside.
   - a `copy-of` copy is no traffic of its own
   - an unreadable registration or message is a warning, never a failure
 - **A reply's parent** is the message of that id its sender was party to (sent, received or copied), preferring one its recipient was party to too
-  - a parent no mailbox holds still names the thread; a loop is named by its lowest key
+  - a parent no mailbox holds still names the thread
+  - a loop is named by its lowest key
+- **`--match`** narrows the messages and the addresses shown, never the registered addresses a thread's state is judged against
 - **A thread's state** comes from where the newest message's recipient holds it: inbox, archive, no mailbox now, or not found
 - **`--svg`** pipes the DOT text through Graphviz's `dot -Tsvg`; with no `dot` on the PATH it prints the DOT text and a note
 
@@ -233,9 +235,12 @@ How standalone fx-macromail works inside.
 
 - **Each check carries on** past what it finds, so one run reports everything; nothing is created or changed
 - **Strays:** an `os.walk` over `mailboxes/`, entering only mailboxes and the folders on the way to one
-  - any other folder is a stray, and so is a reserved name outside a mailbox; a symbolic link is reported and not entered
+  - any other folder is a stray, and so is a reserved name outside a mailbox
+  - a symbolic link is reported and not entered; so is a folder whose `mailbox.toml` is one
 - **Part files:** dot-named `.part` files in the post office's root, each mailbox folder and each mail folder
-- **An unreadable message** is an error, since the start-up check would refuse it; an unreadable presence file is a warning
+- **What the start-up check refuses is an error:** an unreadable message, and a presence file in another format
+- **A presence file that can't be opened** is a warning, since the start-up check leaves it to the command
+- **A message filed away** between listing its folder and reading it is no finding, here or in `--check-data`
 
 
 ## Data checks

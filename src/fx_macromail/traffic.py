@@ -124,10 +124,11 @@ class Traffic:
     root:         Path
     now:          datetime
     thread_limit: Count
-    since:        datetime | None   = None
-    addresses:    list[Address]     = field(default_factory=list)
+    since:        datetime | None    = None
+    addresses:    list[Address]      = field(default_factory=list)
+    registered:   set[Address]       = field(default_factory=set)
     messages:     dict[Key, Message] = field(default_factory=dict)
-    problems:     list[Concern]     = field(default_factory=list)
+    problems:     list[Concern]      = field(default_factory=list)
 
     @classmethod
     def from_office(cls, office: PostOffice, thread_limit: Count, now: datetime, since: datetime | None = None, pattern: Pattern | None = None) -> Self:
@@ -147,6 +148,8 @@ class Traffic:
 
             if registration.alias_of is not None:
                 continue
+
+            traffic.registered.add(mailbox.address)
 
             if pattern is None or matches(mailbox.address, pattern):
                 traffic.addresses.append(mailbox.address)
@@ -213,7 +216,7 @@ class Traffic:
         if Folder.ARCHIVE in there:
             return State.ARCHIVED
 
-        return State.UNKNOWN if recipient in self.addresses else State.GONE
+        return State.UNKNOWN if recipient in self.registered else State.GONE
 
     def concerns(self, threads: list[Thread]) -> list[Concern]:
         """

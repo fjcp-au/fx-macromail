@@ -107,7 +107,7 @@ class TestSettingsAndMailboxes:
         finally:
             me.mailbox.sent.chmod(0o700)
 
-        assert errors == [f"{me.mailbox.sent}/ can't be written, so fx/me can't get or file mail", f"{me.mailbox.archive}/ is missing, so fx/me can't get or file mail"]
+        assert errors == [f"{me.mailbox.sent}/ can't be listed or written, so fx/me can't get, read or file mail", f"{me.mailbox.archive}/ is missing, so fx/me can't get or file mail"]
 
     def test_a_folder_that_cant_be_listed_is_reported_once(self, me: Mail, office: PostOffice) -> None:
         me.mailbox.inbox.chmod(0o000)
@@ -118,21 +118,61 @@ class TestSettingsAndMailboxes:
         finally:
             me.mailbox.inbox.chmod(0o700)
 
-        assert of_level(findings, Level.ERROR) == [f"{me.mailbox.inbox}/ can't be written, so fx/me can't get or file mail"]
+        assert of_level(findings, Level.ERROR) == [f"{me.mailbox.inbox}/ can't be listed or written, so fx/me can't get, read or file mail"]
+
+    def test_a_folder_that_can_be_written_but_not_listed_is_an_error(self, me: Mail, office: PostOffice) -> None:
+        me.mailbox.inbox.chmod(0o300)
+
+        try:
+            findings = examined(office)
+
+        finally:
+            me.mailbox.inbox.chmod(0o700)
+
+        assert of_level(findings, Level.ERROR) == [f"{me.mailbox.inbox}/ can't be listed or written, so fx/me can't get, read or file mail"]
 
 
 class TestContents:
-    def test_a_bad_presence_file_is_a_warning(self, me: Mail, office: PostOffice) -> None:
+    def test_a_presence_file_in_another_format_is_an_error_since_the_mail_commands_refuse_it(self, me: Mail, office: PostOffice) -> None:
         me.mailbox.presence_path.write_text("state = 1\n", encoding="utf-8")
 
-        [warning] = of_level(examined(office), Level.WARNING)
+        [error] = of_level(examined(office), Level.ERROR)
 
-        assert warning.startswith(f"{me.mailbox.presence_path}: its format is None")
-        assert warning.endswith(": fx/me's presence isn't known until it is set again")
+        assert error.startswith(f"{me.mailbox.presence_path}: its format is None")
+        assert error.endswith(": the mail commands refuse to start for fx/me until it is set again")
+
+    def test_a_presence_file_that_cant_be_opened_is_a_warning(self, me: Mail, office: PostOffice) -> None:
+        me.mailbox.presence_path.write_text("state = 1\n", encoding="utf-8")
+        me.mailbox.presence_path.chmod(0o000)
+
+        try:
+            findings = examined(office)
+
+        finally:
+            me.mailbox.presence_path.chmod(0o600)
+
+        [warning] = of_level(findings, Level.WARNING)
+        assert warning.startswith(f"{me.mailbox.presence_path} can't be read (")
+        assert warning.endswith("): fx/me's presence isn't known")
+        assert of_level(findings, Level.ERROR) == []
 
     def test_a_message_that_cant_be_read_is_an_error(self, me: Mail, office: PostOffice) -> None:
         (bad := me.mailbox.inbox / "bad.md").write_bytes(b"\xff")
         assert of_level(examined(office), Level.ERROR) == [f"{bad} can't be read: not UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"]
+
+    def test_a_message_filed_away_while_it_looks_is_no_finding(self, me: Mail, office: PostOffice, monkeypatch: pytest.MonkeyPatch) -> None:
+        (gone := me.mailbox.inbox / "gone.md").write_text("x", encoding="utf-8")
+        read_bytes = Path.read_bytes
+
+        def filed_away(path: Path) -> bytes:
+            if path == gone:
+                raise FileNotFoundError(path)
+
+            return read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", filed_away)
+
+        assert of_level(examined(office), Level.ERROR) == []
 
     def test_part_files_are_warned_of_wherever_they_are(self, me: Mail, office: PostOffice) -> None:
         parts = [office.root / ".config.toml.1.part", me.mailbox.folder / ".mailbox.toml.2.part", me.mailbox.inbox / ".x.md.3.part"]
@@ -152,12 +192,15 @@ class TestStrays:
         (office.mailboxes / "Bad").mkdir()
         (office.mailboxes / "inbox").mkdir()
         (office.mailboxes / "fx" / "link").symlink_to(tmp_path)
+        (office.mailboxes / "fx" / "linked").mkdir()
+        (office.mailboxes / "fx" / "linked" / "mailbox.toml").symlink_to(me.mailbox.registration_path)
 
         assert of_level(examined(office), Level.WARNING) == [
             f"{office.mailboxes / 'Bad'} is a stray: 'Bad' can't be part of an address",
             f"{office.mailboxes / 'inbox'} is a stray: 'inbox' is reserved for a mailbox's mail, and {office.mailboxes} is no mailbox",
             f"{office.mailboxes / 'fx' / 'empty'} is a stray: no mailbox is in it",
             f"{office.mailboxes / 'fx' / 'link'} is a symbolic link, which no mailbox may be",
+            f"{office.mailboxes / 'fx' / 'linked' / 'mailbox.toml'} is a symbolic link, which no registration may be, so {office.mailboxes / 'fx' / 'linked'} is no mailbox",
         ]
 
 

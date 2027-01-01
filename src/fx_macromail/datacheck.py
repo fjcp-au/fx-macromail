@@ -97,6 +97,9 @@ class Report:
             except EnvelopeError as error:
                 self.findings.append(Finding(path, f"not a message this version reads: {error}"))
 
+            except FileNotFoundError:
+                continue  # filed away since the folder was listed
+
             except OSError:
                 self.unreadable.append(path)
 

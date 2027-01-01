@@ -16,7 +16,7 @@ from .config     import ConfigError
 from .envelope   import Envelope, EnvelopeError
 from .files      import is_message
 from .identity   import Identity
-from .mailbox    import MAIL_FOLDERS, Mailbox, MailboxError
+from .mailbox    import MAIL_FOLDERS, REGISTRATION, Mailbox, MailboxError
 from .postoffice import PostOffice, PostOfficeError
 from .presence   import Presence
 
@@ -146,6 +146,9 @@ class Doctor:
                 elif not PART.fullmatch(name):
                     yield Finding.warning(f"{path} is a stray: {name!r} can't be part of an address")
 
+                elif (path / REGISTRATION).is_symlink():
+                    yield Finding.warning(f"{path / REGISTRATION} is a symbolic link, which no registration may be, so {path} is no mailbox")
+
                 else:
                     yield Finding.warning(f"{path} is a stray: no mailbox is in it")
 
@@ -177,19 +180,30 @@ def _folders(mailbox: Mailbox) -> Iterator[Finding]:
         if not folder.is_dir():
             yield Finding.error(f"{folder}/ is missing, so {mailbox.address} can't get or file mail")
 
-        elif not os.access(folder, os.W_OK | os.X_OK):
-            yield Finding.error(f"{folder}/ can't be written, so {mailbox.address} can't get or file mail")
+        elif not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+            yield Finding.error(f"{folder}/ can't be listed or written, so {mailbox.address} can't get, read or file mail")
 
 
 def _presence(mailbox: Mailbox) -> Iterator[Finding]:
-    if not mailbox.presence_path.exists():
+    """
+    One in another format is an error, since the mail commands refuse to start on it; one that can't be opened is left to them, so it is a warning.
+    """
+
+    try:
+        mailbox.presence_path.read_bytes()
+
+    except FileNotFoundError:
+        return
+
+    except OSError as error:
+        yield Finding.warning(f"{mailbox.presence_path} can't be read ({error}): {mailbox.address}'s presence isn't known")
         return
 
     try:
         Presence.from_path(mailbox.presence_path)
 
     except ConfigError as error:
-        yield Finding.warning(f"{error}: {mailbox.address}'s presence isn't known until it is set again")
+        yield Finding.error(f"{error}: the mail commands refuse to start for {mailbox.address} until it is set again")
 
 
 def _messages(mailbox: Mailbox) -> Iterator[Finding]:
@@ -204,6 +218,9 @@ def _messages(mailbox: Mailbox) -> Iterator[Finding]:
         for path in paths:
             try:
                 Envelope.from_bytes(path.read_bytes())
+
+            except FileNotFoundError:
+                continue  # filed away since the folder was listed
 
             except (OSError, EnvelopeError) as error:
                 yield Finding.error(f"{path} can't be read: {error}")

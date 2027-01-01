@@ -71,6 +71,21 @@ class TestOfOffice:
 
         assert report == Report(unreadable=[me.mailbox.registration_path, me.mailbox.archive, message])
 
+    def test_a_message_filed_away_during_the_check_is_skipped(self, office: PostOffice, me: Mail, you: Mail, monkeypatch: pytest.MonkeyPatch) -> None:
+        sent       = me.send("fx/you", HELLO)
+        gone       = you.mailbox.inbox / f"{sent.id}.md"
+        read_bytes = Path.read_bytes
+
+        def filed_away(path: Path) -> bytes:
+            if path == gone:
+                raise FileNotFoundError(path)
+
+            return read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", filed_away)
+
+        assert Report.of_office(office, None) == Report()
+
     def test_no_post_office_has_nothing_to_find(self, tmp_path: Path) -> None:
         assert Report.of_office(PostOffice.locate(tmp_path / "none", None), tmp_path / "missing") == Report()
 

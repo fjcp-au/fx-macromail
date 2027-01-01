@@ -153,6 +153,13 @@ class TestText:
         assert found.pairs() == {("fx/arch", "fx/mama"): 1}
         assert found.addresses == ["fx/arch"]
 
+    def test_match_on_one_side_still_knows_the_other_side_has_a_mailbox(self, office: PostOffice, arch: Mail, macs: Mail) -> None:
+        put(arch, "sent", "20261109T113200Z-bbbb", "fx/arch", "fx/macs", "2026-11-09T11:32:00+00:00")
+
+        [thread] = traffic(office, pattern="*/arch").threads()
+
+        assert thread.state is State.UNKNOWN
+
 
 class TestWarnings:
     def test_a_thread_at_its_limit_and_one_near_it(self, office: PostOffice, arch: Mail, mama: Mail, macs: Mail) -> None:
