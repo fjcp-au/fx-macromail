@@ -1,6 +1,6 @@
 ---
 created: 2027-01-02 08:50:31+11:00
-prio: none
+prio: top
 type: bug
 ---
 
@@ -11,3 +11,9 @@ type: bug
 - **Likely fix:** a thread whose newest message needs no reply waits on nobody; it is settled, like an archived one
 - **Design:** the functional design's traffic section says the newest message's sender waits on its recipient, so it changes too
 - **Priority:** Felix's to set; suggested low
+
+
+## Plan
+
+- 2027-01-02 10:15:07+11:00: Felix set the priority to top (2027-01-02 10:14+11:00)
+- 2027-01-02 10:16:23+11:00: 001 is the one microitem made at filing; the implement defaults 002 to 008 replace it
