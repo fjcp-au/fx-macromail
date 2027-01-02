@@ -1,11 +1,12 @@
 # Memory
 
 
+- 2027-01-02: the agent `tech-lead` (once `lead-engineer`) is macromail's definitive lead; there is no arch to ask or report to, so what would go to arch goes to Felix or is decided here (Felix). Its worktree and crude-mail inbox keep the name `lead-engineer`
 - 2027-01-02: ignore the build queue here: fx-macromail is a small standalone Python program, so builds and test runs need no `build-queue` claim, whatever the macrospace instructions say (Felix)
 - 2027-01-01: we do not use PBL tools (`fx-pbl-tools-micro-skill`); we use Macrolog (`fx-macrolog-microskill`, `fx-macrolog-product-backlog-skill`), its newer generation (Felix)
 
-- 2026-12-08: 102401 (KEEP-SINCE in the 30-day log sweep) is merged into main at 69121ce; no release or install yet (arch holds them). Since 000015 (2027-01-02) the log format is macromail's own: the drift test against fx-microprotocol is gone, and `log-keep-since` in `~/.config/fx-macromail/config.toml` replaces the KEEP-SINCE file
-- 2026-12-08: D7 (stop the automatic coordinator copy in `copy_list` in `mail.py`) waits until arch says the human has answered
+- 2026-12-08: 102401 (KEEP-SINCE in the 30-day log sweep) is merged into main at 69121ce. Since 000015 (2027-01-02) the log format is macromail's own: the drift test against fx-microprotocol is gone, and `log-keep-since` in `~/.config/fx-macromail/config.toml` replaces the KEEP-SINCE file
+- 2026-12-08: D7 (stop the automatic coordinator copy in `copy_list` in `mail.py`) waits for Felix's answer
 - 2026-12-08: git tools refuse the harness's modified `.gitignore`: `git-stash-push`, switch, then `git-stash-pop` with `index` 0; `git-branch-delete` takes `branches` (list) and `remote`
 - 2026-12-08: ruff and mypy in the sandbox need `--no-cache` and `--cache-dir=$MICA_AGENT_TMP/mypy`
 
